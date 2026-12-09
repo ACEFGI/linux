@@ -363,11 +363,17 @@
 			regulator-allow-set-load;
 		};
 
+		/*
+		 * L3 and L9 feed the BG co-processor (stock consumers: bg-daemon),
+		 * which runs independently of Linux. Keep them on until a BG
+		 * driver claims them.
+		 */
 		pm660_l3: l3 {
 			regulator-min-microvolt = <900000>;
 			regulator-max-microvolt = <1280000>;
 			regulator-enable-ramp-delay = <250>;
 			regulator-ramp-delay = <0>;
+			regulator-always-on;
 		};
 
 		pm660_l5: l5 {
@@ -407,6 +413,7 @@
 			regulator-enable-ramp-delay = <250>;
 			regulator-ramp-delay = <0>;
 			regulator-allow-set-load;
+			regulator-always-on;
 		};
 
 		pm660_l10: l10 {
@@ -417,12 +424,18 @@
 			regulator-allow-set-load;
 		};
 
-		/* Touch, speaker amp and DSI 1.8 V on stock (all at 1.8 V). */
+		/*
+		 * Touch, speaker amp, BG RSB and the panel's 1.8 V I/O on stock.
+		 * The panel is lit by the bootloader and the BG; turning L11 off
+		 * while it scans out (regulator late cleanup with the panel
+		 * driver not loaded) blanks it, so keep it on.
+		 */
 		pm660_l11: l11 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-enable-ramp-delay = <250>;
 			regulator-ramp-delay = <0>;
+			regulator-always-on;
 		};
 
 		pm660_l12: l12 {
