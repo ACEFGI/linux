@@ -1266,6 +1266,19 @@ static int dsi_12nm_phy_enable(struct msm_dsi_phy *phy,
 		timing->hs_exit = t[7];
 	}
 
+	/*
+	 * T_CLK_PRE/T_CLK_POST for the controller's CLKOUT_TIMING_CTRL. The
+	 * downstream driver takes them from the panel node
+	 * (qcom,mdss-dsi-t-clk-pre/-post); without them they stay 0, which
+	 * leaves no clock-lane lead-in/out around HS bursts when the clock
+	 * lane is non-continuous.
+	 */
+	of_property_read_u32(phy->pdev->dev.of_node, "qcom,dsi-t-clk-pre",
+			     &timing->shared_timings.clk_pre);
+	of_property_read_u32(phy->pdev->dev.of_node, "qcom,dsi-t-clk-post",
+			     &timing->shared_timings.clk_post);
+	timing->shared_timings.clk_pre_inc_by_2 = false;
+
 	/* CTRL0: CFG_CLK_EN */
 	writel(BIT(0), phy->base + CTRL0);
 
