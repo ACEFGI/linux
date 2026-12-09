@@ -185,7 +185,12 @@
 
 		pinctrl-0 = <&bt_enable_default>;
 		pinctrl-names = "default";
-		status = "okay";
+		/*
+		 * Disabled for bring-up: a boot hard-froze while hci_qca was
+		 * downloading apbtfw11.tlv. The real WCN3988 supply wiring
+		 * (gpio47/gpio57, PM660 S5) still needs to be worked out.
+		 */
+		status = "disabled";
 	};
 };
 
