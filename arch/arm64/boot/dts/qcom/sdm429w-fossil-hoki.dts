@@ -320,7 +320,11 @@
 
 &pm660_fg {
 	monitored-battery = <&battery>;
-	power-supplies = <&pm660_charger>;
+	/*
+	 * No power-supplies: with it, fw_devlink makes the gauge wait for the
+	 * charger, even when the charger is disabled. The driver asks
+	 * "pm660-charger" for the status when it exists.
+	 */
 
 	status = "okay";
 };
@@ -352,26 +356,6 @@
 &pon {
 	compatible = "qcom,pm8916-pon";
 	status = "okay";
-};
-
-&soc {
-	/*
-	 * Shared IMEM restart_reason (stock qcom,msm-imem@8600000, restart_reason@65c), with the
-	 * downstream msm-poweroff magics. This LK only reads it to detect alarm boots, but writing
-	 * it as the stock kernel does keeps us compatible with LK builds that read the IMEM reason.
-	 */
-	imem@8600000 {
-		compatible = "syscon", "simple-mfd";
-		reg = <0x08600000 0x1000>;
-
-		reboot-mode {
-			compatible = "syscon-reboot-mode";
-			offset = <0x65c>;
-			mode-normal = <0x77665501>;
-			mode-bootloader = <0x77665500>;
-			mode-recovery = <0x77665502>;
-		};
-	};
 };
 
 &pon_pwrkey {
