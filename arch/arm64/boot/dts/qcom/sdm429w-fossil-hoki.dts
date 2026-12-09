@@ -104,6 +104,26 @@
 		};
 	};
 
+	/*
+	 * WCN3988 3.3 V domain: stock "qca,bt-3P3-en-gpio" (gpio47), a load
+	 * switch/LDO with no PMIC rail of its own in the stock DT. The voltage
+	 * is nominal; nothing here programs it. Stock drives the enable low,
+	 * waits 50 ms, drives it high and waits 50 ms.
+	 */
+	bt_3p3: bt-3p3-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "bt_3p3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vph_pwr>;
+		gpio = <&tlmm 47 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <50000>;
+
+		pinctrl-0 = <&bt_3p3_en_default>;
+		pinctrl-names = "default";
+	};
+
 	usb_vbus: extcon-usb-dummy {
 		compatible = "linux,extcon-usb-dummy";
 	};
@@ -183,24 +203,44 @@
 	};
 };
 
+/*
+ * WCN3988 Bluetooth on blsp2_uart2 (stock: uart@7af0000, gpio20-23, the
+ * downstream bt_wcn3990 power node). Stock power-on, bluetooth-power.c:
+ *   1. regulators: qca,bt-vdd-io = L13 at 1.8-1.9 V (10 mA),
+ *      qca,bt-vdd-s5 = S5 at 1.352 V (10 mA);
+ *   2. qca,bt-3P3-en-gpio (gpio47): low, 50 ms, high, 50 ms;
+ *   3. qca,bt-1P3-en-gpio (gpio57): low, 50 ms, high, 50 ms.
+ * hci_qca does the same: it enables vddio (L13), vddrf (S5) and vddch0
+ * (bt_3p3, gpio47), then toggles enable-gpios (gpio57) low, 50 ms, high,
+ * 50 ms. The stock DT has no XO supply, SW_CTRL or susclk for this chip,
+ * so vddxo is left undescribed (dummy regulator).
+ *
+ * An earlier boot hard-froze while hci_qca downloaded apbtfw11.tlv; the
+ * cause was L12 losing its last vote (now always-on), not BT. DMA stays
+ * off to keep one variable out (flow control is RTS/CTS on gpio22/23).
+ */
 &blsp2_uart2 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
 	status = "okay";
 
 	bluetooth {
 		compatible = "qcom,wcn3988-bt";
 
 		vddio-supply = <&pm660_l13>;
+		vddrf-supply = <&pm660_s5>;
+		vddch0-supply = <&bt_3p3>;
+		enable-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
 		max-speed = <3200000>;
 
-		pinctrl-0 = <&bt_enable_default>;
+		pinctrl-0 = <&bt_1p3_en_default>;
 		pinctrl-names = "default";
-		/*
-		 * Disabled for bring-up: a boot hard-froze while hci_qca was
-		 * downloading apbtfw11.tlv. The real WCN3988 supply wiring
-		 * (gpio47/gpio57, PM660 S5) still needs to be worked out.
-		 */
-		status = "disabled";
 	};
+};
+
+/* stock blsp2_uart2_active: 2 mA, no bias */
+&blsp2_uart2_default {
+	drive-strength = <2>;
 };
 
 /*
@@ -361,9 +401,14 @@
 			regulator-always-on;
 		};
 
+		/*
+		 * Only consumer: the WCN3988 1.3 V domain. Stock enables it only
+		 * for BT and then asks for exactly 1.352 V
+		 * (qca,bt-vdd-s5-voltage-level); hci_qca sets no voltage.
+		 */
 		pm660_s5: s5 {
-			regulator-min-microvolt = <1040000>;
-			regulator-max-microvolt = <1420000>;
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1352000>;
 			regulator-enable-ramp-delay = <200>;
 			regulator-ramp-delay = <0>;
 		};
@@ -519,11 +564,19 @@
 };
 
 &tlmm {
-	bt_enable_default: bt-enable-default-state {
-		pins = "gpio57", "gpio47";
+	/* stock idle state of both BT enables: output low, 2 mA, pull-down */
+	bt_1p3_en_default: bt-1p3-en-default-state {
+		pins = "gpio57";
 		function = "gpio";
-		drive-strength = <8>;
-		output-high;
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	bt_3p3_en_default: bt-3p3-en-default-state {
+		pins = "gpio47";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
 	};
 
 	ts_int_default: ts-int-default-state {
