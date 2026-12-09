@@ -372,6 +372,11 @@
 &usb {
 	dr_mode = "peripheral";
 	extcon = <&usb_vbus>;
+	/*
+	 * The charging puck's pogo pins don't carry high-speed signalling
+	 * reliably; full speed enumerates every time.
+	 */
+	maximum-speed = "full-speed";
 	status = "okay";
 };
 
