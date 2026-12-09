@@ -768,6 +768,16 @@ config CHARGER_PM8916_LBC
 	  To compile this driver as module, choose M here: the
 	  module will be called pm8916_lbc.
 
+config BATTERY_QCOM_FG_GEN3
+	tristate "Qualcomm PM660 gen-3 fuel gauge (read-only)"
+	depends on MFD_SPMI_PMIC || COMPILE_TEST
+	depends on OF
+	help
+	  Say Y here to read the battery state of charge, voltage, current
+	  and temperature from the gen-3 fuel gauge in the Qualcomm PM660
+	  PMIC. The driver only reads the fuel gauge registers and relies on
+	  a battery profile already present in the fuel gauge SRAM.
+
 config CHARGER_BQ2415X
 	tristate "TI BQ2415x battery charger driver"
 	depends on I2C
