@@ -372,6 +372,18 @@ struct smb_init_register {
 };
 
 /**
+ * struct smb_match_data - per-PMIC configuration
+ * @name:		Prefix of the power supply name
+ * @init_seq:		Register init sequence, applied after the battery limits
+ * @init_seq_len:	Number of entries in @init_seq
+ */
+struct smb_match_data {
+	const char *name;
+	const struct smb_init_register *init_seq;
+	unsigned int init_seq_len;
+};
+
+/**
  * struct smb_chip - smb chip structure
  * @dev:		Device reference for power_supply
  * @name:		The platform device name
@@ -384,6 +396,8 @@ struct smb_init_register {
  * @usb_in_i_chan:	USB_IN current measurement channel
  * @usb_in_v_chan:	USB_IN voltage measurement channel
  * @chg_psy:		Charger power supply instance
+ * @data:		Per-PMIC configuration
+ * @icl_max_ua:		Board input current limit ceiling
  */
 struct smb_chip {
 	struct device *dev;
@@ -400,6 +414,9 @@ struct smb_chip {
 	struct iio_channel *usb_in_v_chan;
 
 	struct power_supply *chg_psy;
+
+	const struct smb_match_data *data;
+	unsigned int icl_max_ua;
 };
 
 static enum power_supply_property smb_properties[] = {
@@ -541,6 +558,8 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 			"Can't set current limit higher than 4800000uA");
 		return -EINVAL;
 	}
+	/* Never exceed the board's input current ceiling */
+	val = min(val, chip->icl_max_ua);
 	val_raw = val / CURRENT_SCALE_FACTOR;
 
 	return regmap_write(chip->regmap, chip->base + USBIN_CURRENT_LIMIT_CFG,
@@ -764,7 +783,7 @@ static irqreturn_t smb_handle_wdog_bark(int irq, void *data)
 
 	power_supply_changed(chip->chg_psy);
 
-	rc = regmap_write(chip->regmap, BARK_BITE_WDOG_PET,
+	rc = regmap_write(chip->regmap, chip->base + BARK_BITE_WDOG_PET,
 			  BARK_BITE_WDOG_PET_BIT);
 	if (rc < 0)
 		dev_err(chip->dev, "Couldn't pet the dog rc=%d\n", rc);
@@ -879,27 +898,145 @@ static const struct smb_init_register smb_init_seq[] = {
 	{ .addr = PRE_CHARGE_CURRENT_CFG,
 	  .mask = PRE_CHARGE_CURRENT_SETTING_MASK,
 	  .val = 500000 / CURRENT_SCALE_FACTOR },
-	/*
-	 * This overrides all of the current limit options exposed to userspace
-	 * and prevents the device from pulling more than ~1A. This is done
-	 * to minimise potential fire hazard risks.
-	 */
-	{ .addr = FAST_CHARGE_CURRENT_CFG,
-	  .mask = FAST_CHARGE_CURRENT_SETTING_MASK,
-	  .val = 1000000 / CURRENT_SCALE_FACTOR },
 };
+
+/*
+ * PM660 sequence, mirroring what the downstream qpnp-smb2 driver programs
+ * (smb2_init_hw() with qcom,auto-recharge-soc and qcom,aicl_rerun_enable, in
+ * micro-USB mode, no charge inhibit threshold). Registers that downstream
+ * leaves at their hardware defaults are not touched: no pre-charge current,
+ * no termination/recharge/battery-OV bits, no JEITA, no Type-C power role.
+ * The fast charge current, float voltage and input current limit are
+ * programmed from the battery and board limits before this runs.
+ */
+static const struct smb_init_register smb_pm660_init_seq[] = {
+	/* VCONN and VBUS under software control */
+	{ .addr = TYPE_C_INTRPT_ENB_SOFTWARE_CTRL,
+	  .mask = VCONN_EN_SRC_BIT | VCONN_EN_VALUE_BIT,
+	  .val = VCONN_EN_SRC_BIT },
+	{ .addr = OTG_CFG, .mask = OTG_EN_SRC_CFG_BIT, .val = 0 },
+	/* Recharge on the VBAT threshold */
+	{ .addr = FG_UPDATE_CFG_2_SEL,
+	  .mask = SOC_LT_CHG_RECHARGE_THRESH_SEL_BIT |
+		  VBT_LT_CHG_RECHARGE_THRESH_SEL_BIT,
+	  .val = VBT_LT_CHG_RECHARGE_THRESH_SEL_BIT },
+	/* 5 V only */
+	{ .addr = USBIN_OPTIONS_1_CFG, .mask = HVDCP_EN_BIT, .val = 0 },
+	/* AICL with rerun, start from the minimum, 4.0 V threshold */
+	{ .addr = USBIN_AICL_OPTIONS_CFG,
+	  .mask = SUSPEND_ON_COLLAPSE_USBIN_BIT | USBIN_AICL_HDC_EN_BIT |
+		  USBIN_AICL_RERUN_EN_BIT | USBIN_AICL_EN_BIT,
+	  .val = SUSPEND_ON_COLLAPSE_USBIN_BIT | USBIN_AICL_HDC_EN_BIT |
+		 USBIN_AICL_RERUN_EN_BIT | USBIN_AICL_EN_BIT },
+	{ .addr = USBIN_5V_AICL_THRESHOLD_CFG,
+	  .mask = USBIN_5V_AICL_THRESHOLD_CFG_MASK, .val = 0 },
+	/*
+	 * Charger watchdog, timer running while plugged in: bark after 64 s
+	 * (the bark interrupt pets it), bite 8 s later. Downstream lets the
+	 * bite reset the charger; here the bite also stops charging, so a
+	 * hung kernel never leaves the battery charging unsupervised.
+	 */
+	{ .addr = SNARL_BARK_BITE_WD_CFG,
+	  .mask = BITE_WDOG_DISABLE_CHARGING_CFG_BIT | BARK_WDOG_TIMEOUT_MASK |
+		  BITE_WDOG_TIMEOUT_MASK,
+	  .val = BITE_WDOG_DISABLE_CHARGING_CFG_BIT | (2 << 2) | 0x3 },
+	{ .addr = WD_CFG,
+	  .mask = WATCHDOG_TRIGGER_AFP_EN_BIT | WDOG_TIMER_EN_ON_PLUGIN_BIT |
+		  BARK_WDOG_INT_EN_BIT,
+	  .val = WDOG_TIMER_EN_ON_PLUGIN_BIT | BARK_WDOG_INT_EN_BIT },
+	/*
+	 * Input current: high-current mode with the APSD result overridden,
+	 * so USBIN_CURRENT_LIMIT_CFG (the board ceiling) always applies.
+	 */
+	{ .addr = USBIN_ICL_OPTIONS, .mask = USBIN_MODE_CHG_BIT,
+	  .val = USBIN_MODE_CHG_BIT },
+	{ .addr = USBIN_LOAD_CFG, .mask = ICL_OVERRIDE_AFTER_APSD_BIT,
+	  .val = ICL_OVERRIDE_AFTER_APSD_BIT },
+	/* Software charge enable, active high, no charge inhibit */
+	{ .addr = CHGR_CFG2,
+	  .mask = CHG_EN_SRC_BIT | CHG_EN_POLARITY_BIT | CHARGER_INHIBIT_BIT,
+	  .val = 0 },
+	{ .addr = CHARGING_ENABLE_CMD,
+	  .mask = CHARGING_ENABLE_CMD_BIT,
+	  .val = CHARGING_ENABLE_CMD_BIT },
+};
+
+static const struct smb_match_data smb_pmi8998_data = {
+	.name = "pmi8998",
+	.init_seq = smb_init_seq,
+	.init_seq_len = ARRAY_SIZE(smb_init_seq),
+};
+
+static const struct smb_match_data smb_pm660_data = {
+	.name = "pm660",
+	.init_seq = smb_pm660_init_seq,
+	.init_seq_len = ARRAY_SIZE(smb_pm660_init_seq),
+};
+
+/* Hard ceiling on the fast charge current, to minimise fire hazard risks */
+#define SMB_FCC_MAX_UA		1000000
+#define SMB_FV_MIN_UV		3487500
+#define SMB_FV_STEP_UV		7500
+
+/*
+ * Program the battery limits from the monitored-battery node, before
+ * charging is enabled: fast charge current (never above 1 A), float voltage
+ * (rounded down to the 7.5 mV step, never above the design maximum) and the
+ * board input current ceiling.
+ */
+static int smb_set_battery_limits(struct smb_chip *chip)
+{
+	struct power_supply_battery_info *bi = chip->batt_info;
+	unsigned int fcc = SMB_FCC_MAX_UA;
+	int rc;
+
+	if (bi->constant_charge_current_max_ua > 0)
+		fcc = min_t(unsigned int, fcc, bi->constant_charge_current_max_ua);
+
+	rc = regmap_update_bits(chip->regmap,
+				chip->base + FAST_CHARGE_CURRENT_CFG,
+				FAST_CHARGE_CURRENT_SETTING_MASK,
+				fcc / CURRENT_SCALE_FACTOR);
+	if (rc < 0)
+		return dev_err_probe(chip->dev, rc, "Couldn't set FCC\n");
+
+	if (bi->voltage_max_design_uv <= SMB_FV_MIN_UV)
+		return dev_err_probe(chip->dev, -EINVAL,
+				     "monitored-battery needs voltage-max-design-microvolt\n");
+
+	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
+				FLOAT_VOLTAGE_SETTING_MASK,
+				(bi->voltage_max_design_uv - SMB_FV_MIN_UV) /
+					SMB_FV_STEP_UV);
+	if (rc < 0)
+		return dev_err_probe(chip->dev, rc, "Couldn't set vbat max\n");
+
+	rc = regmap_write(chip->regmap, chip->base + USBIN_CURRENT_LIMIT_CFG,
+			  min(chip->icl_max_ua, (unsigned int)SDP_CURRENT_UA) /
+				CURRENT_SCALE_FACTOR);
+	if (rc < 0)
+		return dev_err_probe(chip->dev, rc, "Couldn't set ICL\n");
+
+	dev_info(chip->dev, "FCC %u uA, FV %d uV, ICL ceiling %u uA\n", fcc,
+		 SMB_FV_MIN_UV + (bi->voltage_max_design_uv - SMB_FV_MIN_UV) /
+			SMB_FV_STEP_UV * SMB_FV_STEP_UV, chip->icl_max_ua);
+
+	return 0;
+}
 
 static int smb_init_hw(struct smb_chip *chip)
 {
 	int rc, i;
 
-	for (i = 0; i < ARRAY_SIZE(smb_init_seq); i++) {
+	const struct smb_init_register *seq = chip->data->init_seq;
+
+	for (i = 0; i < chip->data->init_seq_len; i++) {
 		dev_dbg(chip->dev, "%d: Writing 0x%02x to 0x%02x\n", i,
-			smb_init_seq[i].val, smb_init_seq[i].addr);
+			seq[i].val, seq[i].addr);
 		rc = regmap_update_bits(chip->regmap,
-					chip->base + smb_init_seq[i].addr,
-					smb_init_seq[i].mask,
-					smb_init_seq[i].val);
+					chip->base + seq[i].addr,
+					seq[i].mask,
+					seq[i].val);
 		if (rc < 0)
 			return dev_err_probe(chip->dev, rc,
 					     "%s: init command %d failed\n",
@@ -944,6 +1081,13 @@ static int smb_probe(struct platform_device *pdev)
 
 	chip->dev = &pdev->dev;
 	chip->name = pdev->name;
+	chip->data = device_get_match_data(chip->dev);
+	if (!chip->data)
+		return -ENODEV;
+
+	chip->icl_max_ua = 4800000;
+	device_property_read_u32(chip->dev, "input-current-limit-microamp",
+				 &chip->icl_max_ua);
 
 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!chip->regmap)
@@ -966,10 +1110,6 @@ static int smb_probe(struct platform_device *pdev)
 				     "Couldn't get usbin_i IIO channel\n");
 	}
 
-	rc = smb_init_hw(chip);
-	if (rc < 0)
-		return rc;
-
 	supply_config.drv_data = chip;
 	supply_config.fwnode = dev_fwnode(&pdev->dev);
 
@@ -979,7 +1119,7 @@ static int smb_probe(struct platform_device *pdev)
 	memcpy(desc, &smb_psy_desc, sizeof(smb_psy_desc));
 	desc->name =
 		devm_kasprintf(chip->dev, GFP_KERNEL, "%s-charger",
-			       (const char *)device_get_match_data(chip->dev));
+			       chip->data->name);
 	if (!desc->name)
 		return -ENOMEM;
 
@@ -1000,11 +1140,14 @@ static int smb_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to init status change work\n");
 
-	rc = (chip->batt_info->voltage_max_design_uv - 3487500) / 7500 + 1;
-	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
-				FLOAT_VOLTAGE_SETTING_MASK, rc);
+	/* Limits first, then the init sequence (which enables charging) */
+	rc = smb_set_battery_limits(chip);
 	if (rc < 0)
-		return dev_err_probe(chip->dev, rc, "Couldn't set vbat max\n");
+		return rc;
+
+	rc = smb_init_hw(chip);
+	if (rc < 0)
+		return rc;
 
 	rc = smb_init_irq(chip, &irq, "bat-ov", smb_handle_batt_overvoltage);
 	if (rc < 0)
@@ -1022,6 +1165,8 @@ static int smb_probe(struct platform_device *pdev)
 	rc = smb_init_irq(chip, &irq, "wdog-bark", smb_handle_wdog_bark);
 	if (rc < 0)
 		return rc;
+	/* The bark must be petted even from suspend, or the bite stops charging */
+	enable_irq_wake(irq);
 
 	devm_device_init_wakeup(chip->dev);
 
@@ -1038,8 +1183,8 @@ static int smb_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id smb_match_id_table[] = {
-	{ .compatible = "qcom,pmi8998-charger", .data = "pmi8998" },
-	{ .compatible = "qcom,pm660-charger", .data = "pm660" },
+	{ .compatible = "qcom,pmi8998-charger", .data = &smb_pmi8998_data },
+	{ .compatible = "qcom,pm660-charger", .data = &smb_pm660_data },
 	{ /* sentinal */ }
 };
 MODULE_DEVICE_TABLE(of, smb_match_id_table);
