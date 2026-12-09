@@ -1201,6 +1201,20 @@ config TOUCHSCREEN_RM_TS
 	  To compile this driver as a module, choose M here: the
 	  module will be called raydium_i2c_ts.
 
+config TOUCHSCREEN_RAYDIUM_PDA2
+	tristate "Raydium PDA2 I2C touchscreen"
+	depends on I2C
+	depends on GPIOLIB || COMPILE_TEST
+	help
+	  Say Y here if you have a Raydium touch controller that uses the
+	  "PDA2" paged register interface, such as the UB128BLX01 used in
+	  the Fossil Gen 6 smartwatch.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called raydium-pda2.
+
 config TOUCHSCREEN_SILEAD
 	tristate "Silead I2C touchscreen"
 	depends on I2C
