@@ -77,6 +77,10 @@
 	};
 };
 
+&gpu {
+	compatible = "qcom,adreno-504.0", "qcom,adreno";
+};
+
 &adreno_smmu {
 	/delete-node/ iommu-ctx@2000; // gfx3d_secure
 };

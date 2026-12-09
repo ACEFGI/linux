@@ -20,6 +20,24 @@
 
 };
 
+/*
+ * The SDM429W downstream kgsl table has only two GPU levels:
+ * 320 MHz and 19.2 MHz.
+ */
+&gpu_opp_table {
+	/delete-node/ opp-216000000;
+	/delete-node/ opp-300000000;
+	/delete-node/ opp-375000000;
+	/delete-node/ opp-400000000;
+	/delete-node/ opp-450000000;
+
+	opp-320000000 {
+		opp-hz = /bits/ 64 <320000000>;
+		opp-supported-hw = <0xff>;
+		required-opps = <&rpmpd_opp_nom>;
+	};
+};
+
 &mdss_dsi0 {
 	power-domains = <&rpmpd SDM429W_VDDCX>;
 };
