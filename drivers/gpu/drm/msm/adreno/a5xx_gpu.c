@@ -1840,8 +1840,11 @@ static struct msm_gpu *a5xx_gpu_init(struct drm_device *dev)
 
 	/* Inherit the common config and make some necessary fixups */
 	adreno_gpu->ubwc_config = qcom_ubwc_config_get_data();
-	if (IS_ERR(adreno_gpu->ubwc_config))
-		return ERR_CAST(adreno_gpu->ubwc_config);
+	if (IS_ERR(adreno_gpu->ubwc_config)) {
+		ret = PTR_ERR(adreno_gpu->ubwc_config);
+		a5xx_destroy(&a5xx_gpu->base.base);
+		return ERR_PTR(ret);
+	}
 
 	adreno_gpu->uche_trap_base = 0x0001ffffffff0000ull;
 
