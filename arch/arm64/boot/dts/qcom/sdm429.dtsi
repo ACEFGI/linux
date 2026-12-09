@@ -7,6 +7,16 @@
 /delete-node/ &pll_opp_table_c1;
 /delete-node/ &cpu_opp_table_c1;
 
+/*
+ * SDM429 is a quad-core part: only the cluster at MPIDR 0x100-0x103
+ * exists (the stock DT has just cpu@100..cpu@103). PSCI rejects the
+ * msm8937 little-cluster MPIDRs 0x0-0x3 with -EINVAL, so drop them.
+ */
+/delete-node/ &cpu0;
+/delete-node/ &cpu1;
+/delete-node/ &cpu2;
+/delete-node/ &cpu3;
+
 / {
 	cpu_opp_table_c1: opp-table-c1 {
 		compatible = "operating-points-v2";
@@ -87,6 +97,10 @@
 
 &apcs0 {
 	status = "disabled";
+};
+
+&{/cpus/cpu-map} {
+	/delete-node/ cluster0;
 };
 
 &soc {
