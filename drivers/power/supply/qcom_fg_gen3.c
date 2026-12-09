@@ -167,9 +167,13 @@ static int fg_get_present(struct fg_gen3_chip *chip, int *val)
 	return 0;
 }
 
+/* qcom_smbx registers "<pmic>-charger" */
+#define FG_CHARGER_PSY_NAME	"pm660-charger"
+
 static int fg_get_status(struct fg_gen3_chip *chip, int *val)
 {
 	union power_supply_propval pval;
+	struct power_supply *chg;
 	int rc;
 
 	/* The charger knows best (charging, full, not charging) */
@@ -179,6 +183,20 @@ static int fg_get_status(struct fg_gen3_chip *chip, int *val)
 	if (!rc) {
 		*val = pval.intval;
 		return 0;
+	}
+
+	/*
+	 * No "power-supplies" link (so the gauge doesn't wait for a charger
+	 * that may be disabled): ask the PM660 charger by name, if it exists.
+	 */
+	chg = power_supply_get_by_name(FG_CHARGER_PSY_NAME);
+	if (chg) {
+		rc = power_supply_get_property(chg, POWER_SUPPLY_PROP_STATUS, &pval);
+		power_supply_put(chg);
+		if (!rc) {
+			*val = pval.intval;
+			return 0;
+		}
 	}
 
 	/* No charger driver: go by the current direction */
