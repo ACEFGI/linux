@@ -137,6 +137,7 @@
 };
 
 &adsp {
+	firmware-name = "qcom/sdm429w/hoki/adsp.mdt";
 	status = "okay";
 };
 
@@ -404,7 +405,12 @@
 
 &wcnss {
 	vddpx-supply = <&pm660_l13>;
+	firmware-name = "qcom/sdm429w/hoki/wcnss.mdt";
 	status = "okay";
+};
+
+&wcnss_ctrl {
+	firmware-name = "qcom/sdm429w/hoki/WCNSS_qcom_wlan_nv.bin";
 };
 
 &wcnss_iris {
