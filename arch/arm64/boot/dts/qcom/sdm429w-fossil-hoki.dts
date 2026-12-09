@@ -219,6 +219,62 @@
 	};
 };
 
+/*
+ * Display: AUO 416x416 AMOLED, command mode, one lane, on DSI0 with the
+ * 12nm PHY. Values are from the stock DT (panel node, mdss_dsi_ctrl0 and
+ * its supply entries: vdda L6 0.8 V, vddio L13, PHY vddio L13, panel vddio
+ * L11 1.8 V; reset gpio60, TE gpio24 (mdp_vsync), enable gpio69).
+ *
+ * Kept disabled until DSI is verified on hardware: the console stays on
+ * the bootloader's simple-framebuffer (lk2nd.pass-simplefb=autorefresh).
+ * To test, set status = "okay" on &mdss, &mdss_dsi0, &mdss_dsi0_phy (and
+ * &gpu) and load msm + panel-fossil-hoki-auo.
+ */
+&mdss {
+	status = "disabled";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&pm660_l6>;
+	vddio-supply = <&pm660_l13>;
+
+	pinctrl-0 = <&mdss_te_default>;
+	pinctrl-names = "default";
+
+	status = "disabled";
+
+	panel@0 {
+		compatible = "fossil,hoki-auo-416p-amoled";
+		reg = <0>;
+
+		vddio-supply = <&pm660_l11>;
+		enable-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
+
+		pinctrl-0 = <&panel_default>;
+		pinctrl-names = "default";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	vddio-supply = <&pm660_l13>;
+	/* qcom,mdss-dsi-panel-timings-phy-12nm of the stock panel node */
+	qcom,phy-timings-12nm = /bits/ 8 <0x06 0x05 0x01 0x0a 0x00 0x03 0x01 0x0f>;
+
+	status = "disabled";
+};
+
 &pm660_adc {
 	status = "okay";
 };
@@ -449,6 +505,20 @@
 		function = "gpio";
 		drive-strength = <8>;
 		bias-pull-up;
+	};
+
+	mdss_te_default: mdss-te-default-state {
+		pins = "gpio24";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	panel_default: panel-default-state {
+		pins = "gpio60", "gpio69";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
 	};
 
 	gpio_keys_default: gpio-keys-default-state {
