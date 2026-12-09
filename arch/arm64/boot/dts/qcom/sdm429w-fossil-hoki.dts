@@ -357,8 +357,9 @@
 			regulator-ramp-delay = <0>;
 		};
 
+		/* Stock runs L6 (USB PHY vdd, DSI vdda) at 0.8 V. */
 		pm660_l6: l6 {
-			regulator-min-microvolt = <670000>;
+			regulator-min-microvolt = <800000>;
 			regulator-max-microvolt = <930000>;
 			regulator-allow-set-load;
 			regulator-enable-ramp-delay = <250>;
@@ -421,7 +422,8 @@
 		 * down. Keep it on.
 		 */
 		pm660_l12: l12 {
-			regulator-min-microvolt = <1620000>;
+			/* stock: 1.8 V; the bottom of the range (1.62 V) is too low for the PLL */
+			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <2040000>;
 			regulator-enable-ramp-delay = <250>;
 			regulator-ramp-delay = <0>;
@@ -431,7 +433,8 @@
 
 		/* This gives power to the MMC: never turn it off! */
 		pm660_l13: l13 {
-			regulator-min-microvolt = <1600000>;
+			/* stock: 1.8 V (eMMC vccq, 1.8 V I/O) */
+			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <2040000>;
 			regulator-enable-ramp-delay = <250>;
 			regulator-ramp-delay = <0>;
@@ -537,10 +540,30 @@
 	status = "okay";
 };
 
+/*
+ * No CPR and no cpu-supply yet: the APC rail (PM660 S3) stays at whatever voltage
+ * the bootloader set. Stock scales it with CPR (fuse corners: SVS for 960 and
+ * 1305.6 MHz, NOM 1497.6, TURBO up to 2016). Until CPR is wired up, run only the
+ * lowest stock frequency, 960 MHz, which the kernel already switches to at boot.
+ */
+&cpu_opp_table_c1 {
+	/delete-node/ opp-1305600000;
+	/delete-node/ opp-1497600000;
+	/delete-node/ opp-1708800000;
+	/delete-node/ opp-1804800000;
+	/delete-node/ opp-1958400000;
+	/delete-node/ opp-2016000000;
+};
+
 &wcnss {
 	vddpx-supply = <&pm660_l13>;
 	firmware-name = "qcom/sdm429w/hoki/wcnss.mdt";
 	status = "okay";
+};
+
+/* BT on hoki is the separate UART WCN3988; there is no SMD BT behind pronto. */
+&wcnss_bt {
+	status = "disabled";
 };
 
 &wcnss_ctrl {
