@@ -1773,8 +1773,10 @@ static struct msm_gpu *a5xx_gpu_init(struct drm_device *dev)
 
 	/* Inherit the common config and make some necessary fixups */
 	common_cfg = qcom_ubwc_config_get_data();
-	if (IS_ERR(common_cfg))
+	if (IS_ERR(common_cfg)) {
+		a5xx_destroy(&a5xx_gpu->base.base);
 		return ERR_CAST(common_cfg);
+	}
 
 	/* Copy the data into the internal struct to drop the const qualifier (temporarily) */
 	adreno_gpu->_ubwc_config = *common_cfg;
