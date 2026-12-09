@@ -40,6 +40,13 @@ properties:
 
   monitored-battery: true
 
+  input-current-limit-microamp:
+    description:
+      Ceiling for the USB input current limit, whatever the detected charger
+      type. The fast charge current and float voltage come from the
+      monitored battery (constant-charge-current-max-microamp, at most 1 A,
+      and voltage-max-design-microvolt).
+
 required:
   - compatible
   - reg
