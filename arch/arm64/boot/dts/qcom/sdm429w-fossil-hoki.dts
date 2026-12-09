@@ -412,11 +412,21 @@
 			regulator-always-on;
 		};
 
+		/*
+		 * L12 also feeds the APSS high-frequency PLL: the stock kernel
+		 * holds pm660_l12_ao from its clock-cpu node, which mainline
+		 * does not describe. Turning it off stops every CPU. This
+		 * happened when qcom_wcnss dropped its iris vddxo vote after
+		 * WCNSS came up, and could also happen when the USB PHY powers
+		 * down. Keep it on.
+		 */
 		pm660_l12: l12 {
 			regulator-min-microvolt = <1620000>;
 			regulator-max-microvolt = <2040000>;
 			regulator-enable-ramp-delay = <250>;
 			regulator-ramp-delay = <0>;
+			regulator-boot-on;
+			regulator-always-on;
 		};
 
 		/* This gives power to the MMC: never turn it off! */
