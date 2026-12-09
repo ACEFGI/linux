@@ -175,6 +175,53 @@
 	status = "okay";
 };
 
+/*
+ * BG co-processor (QCC1110) bgcom link: stock spi_3 (BLSP1 QUP3, gpio8-11),
+ * child "qcom,bg-spi" at CS0, 16 MHz, mode 0. Exposed to userspace through
+ * spidev (/dev/spidev<bus>.0) for a userspace tool, which loads the
+ * stock bg-wear image and reads the crown events. No kernel BG driver yet.
+ *
+ * PIO only: the stock TZ BG loader used the same BAM pipes (8/9), and PIO
+ * keeps one variable out of the bring-up. Pin config as stock
+ * (spi_3_active/spi_3_cs0_active): 6 mA, no bias, CS pulled up.
+ * Linux is the only master on this bus now (stock: qcom,shared_ee with TZ).
+ */
+&blsp1_spi3 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	status = "okay";
+
+	bgcom@0 {
+		compatible = "fossil,hoki-bgcom";
+		reg = <0>;
+		spi-max-frequency = <16000000>;
+	};
+};
+
+&blsp1_spi3_default {
+	cs-pins {
+		drive-strength = <6>;
+		bias-pull-up;
+	};
+
+	spi-pins {
+		drive-strength = <6>;
+		bias-disable;
+	};
+};
+
+&blsp1_spi3_sleep {
+	cs-pins {
+		drive-strength = <6>;
+		bias-pull-up;
+	};
+
+	spi-pins {
+		drive-strength = <6>;
+		bias-disable;
+	};
+};
+
 &blsp1_uart2 {
 	// DMA seems to cause issues when sending a lot of data at once
 	/delete-property/ dmas;
@@ -555,6 +602,30 @@
 };
 
 &tlmm {
+	/*
+	 * BG handshake and RSB lines, left to userspace (gpiochip cdev) for
+	 * the BG tool. Only the mux (gpio) and the stock pad config (2 mA,
+	 * pull-down, as in the stock DT) are set here; nothing is driven
+	 * at boot. Function "gpio" keeps the pins requestable as GPIOs on
+	 * this strict pin controller.
+	 *   out: 28 tz_ns (AP->BG secure strobe), 40 RSB sensor switch,
+	 *        61 AP2BG status, 62 AP2BG errfatal
+	 *   in:  42 tz_int (bootloader status), 43 bgcom IRQ (level high),
+	 *        44 BG2AP status, 72 BG2AP errfatal
+	 * BG soft reset is PM660 GPIO5 (pm660_gpios line 4), unconfigured as
+	 * on stock.
+	 */
+	pinctrl-0 = <&bg_gpio_default>;
+	pinctrl-names = "default";
+
+	bg_gpio_default: bg-gpio-default-state {
+		pins = "gpio28", "gpio40", "gpio42", "gpio43", "gpio44",
+		       "gpio61", "gpio62", "gpio72";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
 	/* stock idle state of both BT enables: output low, 2 mA, pull-down */
 	bt_1p3_en_default: bt-1p3-en-default-state {
 		pins = "gpio57";
