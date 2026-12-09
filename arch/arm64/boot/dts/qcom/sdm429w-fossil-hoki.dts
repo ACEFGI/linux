@@ -244,15 +244,20 @@
 };
 
 /*
- * Display: AUO 416x416 AMOLED, command mode, one lane, on DSI0 with the
- * 12nm PHY. Values are from the stock DT (panel node, mdss_dsi_ctrl0 and
- * its supply entries: vdda L6 0.8 V, vddio L13, PHY vddio L13, panel vddio
- * L11 1.8 V; reset gpio60, TE gpio24 (mdp_vsync), enable gpio69).
+ * Display: AUO 416x416 AMOLED, command mode, one data lane (stock
+ * qcom,mdss-dsi-lane-0-state only), on DSI0 with the 12nm PHY. Values are
+ * from the running stock DT (/sys/firmware/fdt: panel
+ * node, mdss_dsi, mdss_dsi_ctrl0, mdss_dsi0_pll and their supply entries):
+ *  - DSI vdda = L6 0.8 V, DSI/PHY vddio = L13 1.8 V, panel vddio = L11
+ *    1.8 V (stock panel "vdd" 2.8 V has no regulator behind it on dsi0);
+ *  - reset gpio60, TE gpio24 (mdp_vsync), enable gpio69;
+ *  - PHY timings qcom,mdss-dsi-panel-timings-phy-12nm, T_CLK_PRE 0x12 and
+ *    T_CLK_POST 0x05 (qcom,mdss-dsi-t-clk-pre/-post).
  *
- * Kept disabled until DSI is verified on hardware: the console stays on
- * the bootloader's simple-framebuffer (lk2nd.pass-simplefb=autorefresh).
- * To test, set status = "okay" on &mdss, &mdss_dsi0, &mdss_dsi0_phy (and
- * &gpu) and load msm + panel-fossil-hoki-auo.
+ * MDSS, DSI0, its PHY and the GPU stay disabled here: this DTB keeps the
+ * console on the bootloader's simple-framebuffer
+ * (lk2nd.pass-simplefb=autorefresh). sdm429w-fossil-hoki-msmdrm.dtb
+ * enables them; even then msm.ko is only loaded on request.
  */
 &mdss {
 	status = "disabled";
@@ -295,6 +300,8 @@
 	vddio-supply = <&pm660_l13>;
 	/* qcom,mdss-dsi-panel-timings-phy-12nm of the stock panel node */
 	qcom,phy-timings-12nm = /bits/ 8 <0x06 0x05 0x01 0x0a 0x00 0x03 0x01 0x0f>;
+	qcom,dsi-t-clk-pre = <0x12>;
+	qcom,dsi-t-clk-post = <0x05>;
 
 	status = "disabled";
 };

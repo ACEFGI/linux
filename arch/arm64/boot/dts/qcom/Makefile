@@ -319,6 +319,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sc8280xp-microsoft-blackrock.dtb sc8280xp-microsoft-b
 dtb-$(CONFIG_ARCH_QCOM)	+= sda660-inforce-ifc6560.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sdm429-lenovo-tbx505x.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sdm429w-fossil-hoki.dtb
+dtb-$(CONFIG_ARCH_QCOM)	+= sdm429w-fossil-hoki-msmdrm.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sdm429w-mobvoi-rover.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sdm439-nokia-panther.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sdm439-xiaomi-olive.dtb

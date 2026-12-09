@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Fossil Gen 6 (hoki) with the native display path described: MDSS, DSI0
+ * with the 12nm PHY and the AUO panel, and the Adreno 504.
+ *
+ * Boot this DTB (an extlinux entry with "fdt .../sdm429w-fossil-hoki-msmdrm.dtb")
+ * to *allow* drm/msm. The console still starts on simpledrm; msm.ko and
+ * panel-fossil-hoki-auo.ko are blacklisted for udev/mdev autoloading and are
+ * loaded explicitly once userspace is up, so a broken panel bring-up cannot
+ * take the display away during boot.
+ */
+#include "sdm429w-fossil-hoki.dts"
+
+/ {
+	model = "Fossil Gen 6 (msm DRM)";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	status = "okay";
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
