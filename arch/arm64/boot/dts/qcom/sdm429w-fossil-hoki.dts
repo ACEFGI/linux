@@ -79,6 +79,21 @@
 			reg = <0x0 0x90001000 0x0 (416 * 416 * 3)>;
 			no-map;
 		};
+
+		/*
+		 * Top 1 MiB of DRAM. The stock kernel maps 0x8a200000-0xbfffffff
+		 * as ordinary System RAM and no stock reserved-memory node or
+		 * firmware carve-out lives here, so the bootloaders leave it
+		 * alone across a warm reset.
+		 */
+		ramoops@bff00000 {
+			compatible = "ramoops";
+			reg = <0x0 0xbff00000 0x0 0x100000>;
+			record-size = <0x10000>;
+			console-size = <0x80000>;
+			pmsg-size = <0x10000>;
+			ecc-size = <16>;
+		};
 	};
 
 	usb_vbus: extcon-usb-dummy {
