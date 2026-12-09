@@ -96,35 +96,6 @@
 		};
 	};
 
-	/*
-	 * WCN3988 rails. Stock wires them as qca,bt-3P3-en-gpio (gpio47),
-	 * qca,bt-1P3-en-gpio (gpio57), vdd-io from L13 and vdd-s5 from S5
-	 * at 1.352 V.
-	 */
-	bt_vreg_3p3: bt-vreg-3p3-regulator {
-		compatible = "regulator-fixed";
-		regulator-name = "bt_3p3";
-		regulator-min-microvolt = <3300000>;
-		regulator-max-microvolt = <3300000>;
-		vin-supply = <&vph_pwr>;
-		gpio = <&tlmm 47 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		pinctrl-0 = <&bt_3p3_en_default>;
-		pinctrl-names = "default";
-	};
-
-	bt_vreg_1p3: bt-vreg-1p3-regulator {
-		compatible = "regulator-fixed";
-		regulator-name = "bt_1p3";
-		regulator-min-microvolt = <1352000>;
-		regulator-max-microvolt = <1352000>;
-		vin-supply = <&pm660_s5>;
-		gpio = <&tlmm 57 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		pinctrl-0 = <&bt_1p3_en_default>;
-		pinctrl-names = "default";
-	};
-
 	usb_vbus: extcon-usb-dummy {
 		compatible = "linux,extcon-usb-dummy";
 	};
@@ -210,11 +181,10 @@
 		compatible = "qcom,wcn3988-bt";
 
 		vddio-supply = <&pm660_l13>;
-		vddxo-supply = <&bt_vreg_1p3>;
-		vddrf-supply = <&bt_vreg_1p3>;
-		vddch0-supply = <&bt_vreg_3p3>;
 		max-speed = <3200000>;
 
+		pinctrl-0 = <&bt_enable_default>;
+		pinctrl-names = "default";
 		status = "okay";
 	};
 };
@@ -346,10 +316,9 @@
 			regulator-always-on;
 		};
 
-		/* Only consumer is the WCN3988 1.3 V domain (stock: 1.352 V). */
 		pm660_s5: s5 {
-			regulator-min-microvolt = <1352000>;
-			regulator-max-microvolt = <1352000>;
+			regulator-min-microvolt = <1040000>;
+			regulator-max-microvolt = <1420000>;
 			regulator-enable-ramp-delay = <200>;
 			regulator-ramp-delay = <0>;
 		};
@@ -492,18 +461,11 @@
 };
 
 &tlmm {
-	bt_1p3_en_default: bt-1p3-en-default-state {
-		pins = "gpio57";
+	bt_enable_default: bt-enable-default-state {
+		pins = "gpio57", "gpio47";
 		function = "gpio";
 		drive-strength = <8>;
-		bias-disable;
-	};
-
-	bt_3p3_en_default: bt-3p3-en-default-state {
-		pins = "gpio47";
-		function = "gpio";
-		drive-strength = <8>;
-		bias-disable;
+		output-high;
 	};
 
 	ts_int_default: ts-int-default-state {
