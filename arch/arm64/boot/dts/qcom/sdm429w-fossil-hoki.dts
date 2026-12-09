@@ -23,6 +23,14 @@
 		mmc1 = &sdhc_1;
 	};
 
+	/*
+	 * Stock battery profile "4917649_300mah_averaged_masterslave_jan5th2021"
+	 * (qcom,battery-data): 300 mAh nominal, qcom,max-voltage-uv 4450000,
+	 * qcom,fastchg-current-ma 300, batt-id 60 kohm. The charger derives its
+	 * float voltage (4447.5 mV, the stock register value) and fast charge
+	 * current from this node. The gen-3 profile itself is an opaque FG SRAM
+	 * blob (no OCV table); the stock kernel loads it into the PMIC.
+	 */
 	battery: battery {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion-polymer";
@@ -112,12 +120,13 @@
 
 &spmi_bus {
 	pmic@0 {
+		/* Gen-3 FG: BATT_SOC 0x4000, BATT_INFO 0x4100 (stock qpnp,fg) */
 		pm660_fg: fuel-gauge@4000 {
-			compatible = "qcom,pmi8998-fg";
+			compatible = "qcom,pm660-fg";
 			reg = <0x4000>;
 
-			interrupts = <0x0 0x40 0x2 IRQ_TYPE_EDGE_RISING>;
-			interrupt-names = "soc-delta";
+			interrupts = <0x0 0x40 0x3 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "msoc-delta";
 
 			status = "disabled";
 		};
@@ -256,6 +265,8 @@
 
 &pm660_charger {
 	monitored-battery = <&battery>;
+	/* stock (Fossil smb-lib): 350 mA input limit for every charger type */
+	input-current-limit-microamp = <350000>;
 
 	status = "okay";
 };
