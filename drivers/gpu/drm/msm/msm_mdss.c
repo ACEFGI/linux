@@ -415,10 +415,6 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	int ret;
 	int irq;
 
-	ret = msm_mdss_reset(&pdev->dev);
-	if (ret)
-		return ERR_PTR(ret);
-
 	msm_mdss = devm_kzalloc(&pdev->dev, sizeof(*msm_mdss), GFP_KERNEL);
 	if (!msm_mdss)
 		return ERR_PTR(-ENOMEM);
@@ -459,6 +455,16 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return ERR_PTR(irq);
+
+	/*
+	 * Reset only once every lookup that can fail or defer has succeeded:
+	 * the reset wipes the display pipeline a bootloader left running
+	 * (e.g. a command-mode panel refreshed by simple-framebuffer), so a
+	 * probe that is going to fail anyway must not take it down.
+	 */
+	ret = msm_mdss_reset(&pdev->dev);
+	if (ret)
+		return ERR_PTR(ret);
 
 	ret = _msm_mdss_irq_domain_add(msm_mdss);
 	if (ret)
