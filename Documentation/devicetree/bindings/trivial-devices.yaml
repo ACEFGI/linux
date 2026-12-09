@@ -133,6 +133,8 @@ properties:
           - domintech,dmard09
             # DMARD10: 3-axis Accelerometer
           - domintech,dmard10
+            # Fossil Gen 6 (hoki) BG co-processor (QCC1110) bgcom SPI link, driven from userspace
+          - fossil,hoki-bgcom
             # Freescale 2.4 GHz IEEE® 802.15.4/ZigBee
           - fsl,mc1323
             # MMA7660FC: 3-Axis Orientation/Motion Detection Sensor

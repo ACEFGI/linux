@@ -624,6 +624,8 @@ patternProperties:
     description: Focus Display Solutions, Inc.
   "^forlinx,.*":
     description: Baoding Forlinx Embedded Technology Co., Ltd.
+  "^fossil,.*":
+    description: Fossil Group, Inc.
   "^foursemi,.*":
     description: Shanghai FourSemi Semiconductor Co.,Ltd.
   "^foxlink,.*":
