@@ -122,6 +122,17 @@ struct nv_data {
  * HW after first config_bss call and must be used in delete_bss and
  * enter/exit_bmps.
  */
+/* Protection settings of a BSS as the firmware takes them. */
+struct wcn36xx_bss_prot {
+	u8 short_preamble;
+	u8 short_slot_time;
+	u8 lla_coexist;
+	u8 llb_coexist;
+	u8 llg_coexist;
+	u8 ht20_coexist;
+	u8 lln_non_gf_coexist;
+};
+
 struct wcn36xx_vif {
 	struct list_head list;
 	u8 dtim_period;
@@ -135,6 +146,9 @@ struct wcn36xx_vif {
 	enum wcn36xx_power_state pw_state;
 
 	u8 bss_index;
+	/* Protection settings the firmware holds for this BSS */
+	struct wcn36xx_bss_prot prot;
+	bool bss_ht;
 	/* Returned from WCN36XX_HAL_ADD_STA_SELF_RSP */
 	u8 self_sta_index;
 	u8 self_dpu_desc_index;

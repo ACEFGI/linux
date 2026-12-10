@@ -918,6 +918,12 @@ static void wcn36xx_bss_info_changed(struct ieee80211_hw *hw,
 		}
 	}
 
+	if (vif->type == NL80211_IFTYPE_STATION && vif_priv->sta_assoc &&
+	    (changed & (BSS_CHANGED_ASSOC | BSS_CHANGED_ERP_CTS_PROT |
+			BSS_CHANGED_ERP_PREAMBLE | BSS_CHANGED_ERP_SLOT |
+			BSS_CHANGED_HT)))
+		wcn36xx_smd_update_bss_prot(wcn, vif);
+
 	if (changed & BSS_CHANGED_AP_PROBE_RESP) {
 		wcn36xx_dbg(WCN36XX_DBG_MAC, "mac bss changed ap probe resp\n");
 		skb = ieee80211_proberesp_get(hw, vif);

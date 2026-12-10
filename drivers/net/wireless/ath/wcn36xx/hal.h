@@ -3226,6 +3226,18 @@ struct update_vht_op_mode_params_rsp_msg {
 	u32 status;
 };
 
+#define WCN36XX_HAL_BCN_INTERVAL_CHANGED		BIT(0)
+#define WCN36XX_HAL_BCN_SHORT_PREAMBLE_CHANGED	BIT(1)
+#define WCN36XX_HAL_BCN_SHORT_SLOT_TIME_CHANGED	BIT(2)
+#define WCN36XX_HAL_BCN_LLA_COEXIST_CHANGED	BIT(3)
+#define WCN36XX_HAL_BCN_LLB_COEXIST_CHANGED	BIT(4)
+#define WCN36XX_HAL_BCN_LLG_COEXIST_CHANGED	BIT(5)
+#define WCN36XX_HAL_BCN_HT20_COEXIST_CHANGED	BIT(6)
+#define WCN36XX_HAL_BCN_NON_GF_COEXIST_CHANGED	BIT(7)
+#define WCN36XX_HAL_BCN_RIFS_MODE_CHANGED	BIT(8)
+#define WCN36XX_HAL_BCN_LSIG_TXOP_FULL_CHANGED	BIT(9)
+#define WCN36XX_HAL_BCN_OBSS_MODE_CHANGED	BIT(10)
+
 struct update_beacon_req_msg {
 	struct wcn36xx_hal_msg_header header;
 
@@ -3250,8 +3262,9 @@ struct update_beacon_req_msg {
 	u8 lsig_tx_op_protection_full_support;
 	u8 rifs_mode;
 
+	/* WCN36XX_HAL_BCN_*_CHANGED: the fields above the firmware applies */
 	u16 param_change_bitmap;
-};
+} __packed;
 
 struct update_beacon_rsp_msg {
 	struct wcn36xx_hal_msg_header header;
