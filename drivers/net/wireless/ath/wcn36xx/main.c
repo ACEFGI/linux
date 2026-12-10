@@ -133,13 +133,18 @@ static struct ieee80211_supported_band wcn_band_2ghz = {
 	.n_channels	= ARRAY_SIZE(wcn_2ghz_channels),
 	.bitrates	= wcn_2ghz_rates,
 	.n_bitrates	= ARRAY_SIZE(wcn_2ghz_rates),
+	/*
+	 * HT20 only on 2.4 GHz. The firmware learns the secondary channel
+	 * at join and config_bss time only: CH_SWITCH_REQ carries no width
+	 * and BSS_CHANGED_BANDWIDTH is not handled, so a 2.4 GHz AP that
+	 * moves between 20 and 40 MHz (20/40 BSS coexistence) leaves the
+	 * firmware on a stale width.
+	 */
 	.ht_cap		= {
 		.cap =	IEEE80211_HT_CAP_GRN_FLD |
 			IEEE80211_HT_CAP_SGI_20 |
 			IEEE80211_HT_CAP_DSSSCCK40 |
-			IEEE80211_HT_CAP_LSIG_TXOP_PROT |
-			IEEE80211_HT_CAP_SGI_40 |
-			IEEE80211_HT_CAP_SUP_WIDTH_20_40,
+			IEEE80211_HT_CAP_LSIG_TXOP_PROT,
 		.ht_supported = true,
 		.ampdu_factor = IEEE80211_HT_MAX_AMPDU_64K,
 		.ampdu_density = IEEE80211_HT_MPDU_DENSITY_16,
