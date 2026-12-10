@@ -791,9 +791,6 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 		goto phy_en_fail;
 	}
 
-	if (phy->cfg->ops.hstx_drv_ctrl)
-		phy->cfg->ops.hstx_drv_ctrl(phy, true);
-
 	memcpy(shared_timings, &phy->timing.shared_timings,
 	       sizeof(*shared_timings));
 
@@ -829,9 +826,6 @@ void msm_dsi_phy_disable(struct msm_dsi_phy *phy)
 {
 	if (!phy || !phy->cfg->ops.disable)
 		return;
-
-	if (phy->cfg->ops.hstx_drv_ctrl)
-		phy->cfg->ops.hstx_drv_ctrl(phy, false);
 
 	phy->cfg->ops.disable(phy);
 

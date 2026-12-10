@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/clk.h>
-#include <linux/of.h>
 #include <linux/clk-provider.h>
+#include <linux/delay.h>
+#include <linux/iopoll.h>
+#include <linux/math.h>
+#include <linux/of.h>
 
 #include "dsi_phy.h"
 
@@ -55,78 +58,58 @@
 /*
  * Clock tree model for generating DSI byte clock and pclk for 12nm DSI PLL
  *
+ *                    +---------------+
+ *                    |    vco_clk    |
+ *                    +-------+-------+
+ *                            |
+ *      +---------+---------+-+-------+---------+---------+
+ *      |         |         |         |         |         |
+ *  +---v---+ +---v---+ +---v---+ +---v---+ +---v---+ +---v---+
+ *  | DIV(1)| | DIV(2)| | DIV(4)| | DIV(8)| |DIV(16)| |DIV(32)|
+ *  +---+---+ +---+---+ +---+---+ +---+---+ +---+---+ +---+---+
+ *      |         |         |         |         |         |
+ *   +--v---------v---------v---------v---------v---------v--+
+ *    \                    post_div_mux                     /
+ *     +--------------------------+------------------------+
+ *                                |  (bit clock / 2)
+ *       +------------------------+------------------+
+ *       |                                           |
+ *  +----v----+                              +-------v-------+
+ *  |  DIV-4  |                              |   (DIV + 1)   |
+ *  +----+----+                              | DIV = 0...127 |
+ *       |                                   +-------+-------+
+ *       v                                           v
+ *  byte_clk_src                dsi_pclk input to Clock Controller MND
  *
- *                                          +---------------+
- *                               +----------|    vco_clk    |----------+
- *                               |          +---------------+          |
- *                               |                                     |
- *                               |                                     |
- *                               |                                     |
- *      +---------+---------+----+----+---------+---------+            |
- *      |         |         |         |         |         |            |
- *      |         |         |         |         |         |            |
- *      |         |         |         |         |         |            |
- *  +---v---+ +---v---+ +---v---+ +---v---+ +---v---+ +---v---+        |
- *  | DIV(1)| | DIV(2)| | DIV(4)| | DIV(8)| |DIV(16)| |DIV(32)|        |
- *  +---+---+ +---+---+ +---+---+ +---+---+ +---+---+ +---+---+        |
- *      |         |         |         |         |         |            |
- *      |         |         +---+ +---+         |         |            |
- *      |         +-----------+ | | +-----------+         |            |
- *      +-------------------+ | | | | +-------------------+            |
- *                          | | | | | |                                |
- *                       +--v-v-v-v-v-v---+                            |
- *                        \ post_div_mux /                             |
- *                         \            /                              |
- *                          +-----+----+         +---------------------+
- *                                |              |
- *       +------------------------+              |
- *       |                                       |
- *  +----v----+         +---------+---------+----+----+---------+---------+
- *  |  DIV-4  |         |         |         |         |         |         |
- *  +----+----+         |         |         |         |         |         |
- *       |          +---v---+ +---v---+ +---v---+ +---v---+ +---v---+ +---v---+
- *       |          | DIV(1)| | DIV(2)| | DIV(4)| | DIV(8)| |DIV(16)| |DIV(32)|
- *       |          +---+---+ +---+---+ +---+---+ +---+---+ +---+---+ +---+---+
- *       |              |         |         |         |         |         |
- *       v              |         |         +---+ +---+         |         |
- *  byte_clk_src        |         +-----------+ | | +-----------+         |
- *                      +-------------------+ | | | | +-------------------+
- *                                          | | | | | |
- *                                       +--v-v-v-v-v-v---+
- *                                        \ gp_cntrl_mux /
- *                                         \            /
- *                                          +-----+----+
- *                                                |
- *                                                |
- *                                        +-------v-------+
- *                                        |   (DIV + 1)   |
- *                                        | DIV = 0...127 |
- *                                        +-------+-------+
- *                                                |
- *                                                |
- *                                                v
- *                              dsi_pclk input to Clock Controller MND
+ * The hardware has a second, independent 1..32 divider mux in front of the
+ * pixel divider (GP_CNTRL in PLL_CTRL). The bootloader always sets it to
+ * the same value as the post divider, and that is all the stock kernel
+ * ever runs with, so it is not modelled as a clock of its own: the commit
+ * writes the post divider selection to both.
  */
 
-#define POLL_MAX_READS			15
-#define POLL_TIMEOUT_US			1000
+#define POLL_SLEEP_US			100
+#define POLL_TIMEOUT_US			25000
 
 #define VCO_REF_CLK_RATE		19200000
 #define VCO_MIN_RATE			1000000000
 #define VCO_MAX_RATE			2000000000
 
+#define PIXEL_DIV_MAX			128
+
+/* Register values derived from the requested rate and dividers */
 struct dsi_pll_config {
-	u64 vco_current_rate;
+	u32 hsfreqrange;
+	u32 vco_cntrl;
+	u32 cpbias_cntrl;
+	u32 osc_freq_target;
+	u32 m_div;
+	u32 fsm_ovr_ctrl;
 
-	bool enable_ssc;	/* SSC enable/disable */
-
-	/* fixed params */
-	u32 ssc_center;
+	bool enable_ssc;
 	u32 ssc_freq;
 	u32 ssc_offset;
-	u32 ssc_adj_per;
 
-	/* out */
 	u32 mpll_ssc_peak_i;
 	u32 mpll_stepsize_i;
 	u32 mpll_mint_i;
@@ -135,86 +118,42 @@ struct dsi_pll_config {
 	u32 mpll_frac_rem;
 };
 
-struct pll_12nm_cached_state {
-	unsigned long vco_rate;
-	u8 cfg0;
-	u8 cfg1;
-	u8 postdiv1;
-	u8 postdiv3;
-};
-
+/*
+ * The clock ops only record what was asked for (VCO rate, post divider,
+ * pixel divider). dsi_pll_12nm_vco_prepare() writes the whole configuration
+ * and then starts the PLL, every time: the registers do not survive a PHY
+ * reset, several of them depend on more than one of the three settings, and
+ * rewriting them under a running PLL stops its outputs.
+ */
 struct dsi_pll_12nm {
 	struct clk_hw clk_hw;
+	struct clk_hw postdiv_mux_hw;
+	struct clk_hw pixel_div_hw;
 
 	struct msm_dsi_phy *phy;
 
-	spinlock_t postdiv_lock;
-	spinlock_t gpdiv_lock;
-
-	struct pll_12nm_cached_state cached_state;
+	unsigned long vco_rate;
+	u8 post_div_mux;	/* bit clock / 2 = VCO >> post_div_mux */
+	u8 pixel_div;		/* 1..PIXEL_DIV_MAX */
 };
 
 #define to_pll_12nm(x)	container_of(x, struct dsi_pll_12nm, clk_hw)
+#define postdiv_to_pll_12nm(x) \
+	container_of(x, struct dsi_pll_12nm, postdiv_mux_hw)
+#define pixel_div_to_pll_12nm(x) \
+	container_of(x, struct dsi_pll_12nm, pixel_div_hw)
 
-struct dsi_pll_12nm_postdiv {
-	struct clk_hw hw;
-
-	/* divider params */
-	u8 shift;
-	u8 width;
-	u8 flags; /* same flags as used by clk_divider struct */
-
-	struct dsi_pll_12nm *pll;
-};
-
-#define to_pll_12nm_postdiv(_hw) container_of(_hw, struct dsi_pll_12nm_postdiv, hw)
-
-struct dsi_pll_12nm_gpdiv {
-	struct clk_hw hw;
-
-	/* divider params */
-	u8 shift;
-	u8 width;
-	u8 flags; /* same flags as used by clk_divider struct */
-
-	struct dsi_pll_12nm *pll;
-};
-
-#define to_pll_12nm_gpdiv(_hw) container_of(_hw, struct dsi_pll_12nm_gpdiv, hw)
-
-static void pll_12nm_setup_config(struct dsi_pll_config *config)
-{
-	config->ssc_freq = 31500;
-	config->ssc_offset = 5000;
-	config->ssc_adj_per = 2;
-
-	/* TODO: ssc enable */
-	config->enable_ssc = true;
-	config->ssc_center = true;
-}
-
-static bool pll_12nm_poll_for_ready(struct dsi_pll_12nm *pll_12nm,
-				u32 nb_tries, u32 timeout_us)
+static bool pll_12nm_poll_for_ready(struct dsi_pll_12nm *pll_12nm)
 {
 	u32 status;
-	bool pll_locked;
 
-	while (nb_tries--) {
-		status = readl(pll_12nm->phy->pll_base + DSIPHY_STAT0);
-		pll_locked = !!(status & BIT(1));
-
-		if (pll_locked)
-			break;
-
-		udelay(timeout_us);
-	}
-	pr_debug("DSI PLL is %slocked", pll_locked ? "" : "*not* ");
-
-	return pll_locked;
+	return !readl_poll_timeout(pll_12nm->phy->pll_base + DSIPHY_STAT0,
+				   status, status & BIT(1),
+				   POLL_SLEEP_US, POLL_TIMEOUT_US);
 }
 
 /*
- * Clock Callbacks
+ * Register value calculation
  */
 
 static u32 _get_hsfreqrange(u64 target_freq)
@@ -409,16 +348,80 @@ static u32 __calc_gcd(u32 num1, u32 num2)
 		return num1;
 }
 
-static void pll_12nm_ssc_param_calc(struct dsi_pll_12nm *pll_12nm,
-					struct dsi_pll_config *config)
+static void _get_vco_cntrl(u64 target_freq, u32 post_div_mux,
+			   u32 *vco_cntrl, u32 *cpbias_cntrl)
+{
+	u64 target_freq_mhz = div_u64(target_freq, 1000000);
+
+	switch (post_div_mux) {
+	case 0:
+		*vco_cntrl = 0x00;
+		*cpbias_cntrl = 0;
+		break;
+	case 1:
+		*vco_cntrl = 0x30;
+		*cpbias_cntrl = 1;
+		break;
+	case 2:
+		*vco_cntrl = 0x10;
+		*cpbias_cntrl = 0;
+		break;
+	case 3:
+		*vco_cntrl = 0x20;
+		*cpbias_cntrl = 0;
+		break;
+	case 4:
+		*vco_cntrl = 0x30;
+		*cpbias_cntrl = 0;
+		break;
+	default:
+		*vco_cntrl = 0x00;
+		*cpbias_cntrl = 1;
+		break;
+	}
+
+	if (target_freq_mhz <= 1250 && target_freq_mhz >= 1092)
+		*vco_cntrl |= 2;
+	else if (target_freq_mhz < 1092 && target_freq_mhz >= 950)
+		*vco_cntrl |= 3;
+	else if (target_freq_mhz < 950 && target_freq_mhz >= 712)
+		*vco_cntrl |= 1;
+	else if (target_freq_mhz < 712 && target_freq_mhz >= 546)
+		*vco_cntrl |= 2;
+	else if (target_freq_mhz < 546 && target_freq_mhz >= 475)
+		*vco_cntrl |= 3;
+	else if (target_freq_mhz < 475 && target_freq_mhz >= 356)
+		*vco_cntrl |= 1;
+	else if (target_freq_mhz < 356 && target_freq_mhz >= 273)
+		*vco_cntrl |= 2;
+	else if (target_freq_mhz < 273 && target_freq_mhz >= 237)
+		*vco_cntrl |= 3;
+	else if (target_freq_mhz < 237 && target_freq_mhz >= 178)
+		*vco_cntrl |= 1;
+	else if (target_freq_mhz < 178 && target_freq_mhz >= 136)
+		*vco_cntrl |= 2;
+	else if (target_freq_mhz < 136 && target_freq_mhz >= 118)
+		*vco_cntrl |= 3;
+	else if (target_freq_mhz < 118 && target_freq_mhz >= 89)
+		*vco_cntrl |= 1;
+	else if (target_freq_mhz < 89 && target_freq_mhz >= 68)
+		*vco_cntrl |= 2;
+	else if (target_freq_mhz < 68 && target_freq_mhz >= 57)
+		*vco_cntrl |= 3;
+	else if (target_freq_mhz < 57 && target_freq_mhz >= 44)
+		*vco_cntrl |= 1;
+	else
+		*vco_cntrl |= 2;
+}
+
+static void pll_12nm_ssc_param_calc(u64 vco_rate, struct dsi_pll_config *config)
 {
 	u64 multi_intX100 = 0, temp = 0;
 	u32 temp_rem1 = 0, temp_rem2 = 0;
 	const u64 power_2_17 = 131072, power_2_10 = 1024;
 	const u32 ref_clk_rate = VCO_REF_CLK_RATE;
 
-	multi_intX100 = _get_multi_intX100(config->vco_current_rate,
-		&temp_rem1);
+	multi_intX100 = _get_multi_intX100(vco_rate, &temp_rem1);
 
 	/* Calculation for mpll_ssc_peak_i */
 	temp = (multi_intX100 * config->ssc_offset * power_2_17);
@@ -435,7 +438,7 @@ static void pll_12nm_ssc_param_calc(struct dsi_pll_12nm *pll_12nm,
 
 	/* Calculation for mpll_frac_den */
 	config->mpll_frac_den = (u32) div_u64(ref_clk_rate,
-		__calc_gcd((u32)config->vco_current_rate, ref_clk_rate));
+		__calc_gcd((u32)vco_rate, ref_clk_rate));
 
 	/* Calculation for mpll_frac_quot_i */
 	temp = (temp_rem1 * power_2_17);
@@ -447,139 +450,88 @@ static void pll_12nm_ssc_param_calc(struct dsi_pll_12nm *pll_12nm,
 		config->mpll_frac_den), ref_clk_rate);
 }
 
-static void pll_12nm_ssc_commit(struct dsi_pll_12nm *pll_12nm,
-					struct dsi_pll_config *config)
+static void pll_12nm_calc_config(struct dsi_pll_12nm *pll_12nm,
+				 struct dsi_pll_config *config)
 {
-	void __iomem *base = pll_12nm->phy->pll_base;
-	char data = 0;
+	u64 vco_rate = pll_12nm->vco_rate;
+	u64 target_freq = vco_rate >> pll_12nm->post_div_mux;
 
-	writel(0x27, base + DSIPHY_SSC0);
+	memset(config, 0, sizeof(*config));
 
-	data = (config->mpll_mint_i & 0xff);
-	writel(data, base + DSIPHY_SSC7);
+	config->hsfreqrange = _get_hsfreqrange(target_freq);
+	_get_vco_cntrl(target_freq, pll_12nm->post_div_mux,
+		       &config->vco_cntrl, &config->cpbias_cntrl);
+	config->osc_freq_target = _get_osc_freq_target(target_freq);
+	config->m_div = (u32) div_u64(vco_rate * 4, VCO_REF_CLK_RATE);
+	config->fsm_ovr_ctrl = _get_fsm_ovr_ctrl(target_freq);
 
-	data = ((config->mpll_mint_i & 0xff00) >> 8);
-	writel(data, base + DSIPHY_SSC8);
-
-	data = (config->mpll_ssc_peak_i & 0xff);
-	writel(data, base + DSIPHY_SSC1);
-
-	data = ((config->mpll_ssc_peak_i & 0xff00) >> 8);
-	writel(data, base + DSIPHY_SSC2);
-
-	data = ((config->mpll_ssc_peak_i & 0xf0000) >> 16);
-	writel(data, base + DSIPHY_SSC3);
-
-	data = (config->mpll_stepsize_i & 0xff);
-	writel(data, base + DSIPHY_SSC4);
-
-	data = ((config->mpll_stepsize_i & 0xff00) >> 8);
-	writel(data, base + DSIPHY_SSC5);
-
-	data = ((config->mpll_stepsize_i & 0x1f0000) >> 16);
-	writel(data, base + DSIPHY_SSC6);
-
-	data = (config->mpll_frac_quot_i & 0xff);
-	writel(data, base + DSIPHY_SSC10);
-
-	data = ((config->mpll_frac_quot_i & 0xff00) >> 8);
-	writel(data, base + DSIPHY_SSC11);
-
-	data = (config->mpll_frac_rem & 0xff);
-	writel(data, base + DSIPHY_SSC12);
-
-	data = ((config->mpll_frac_rem & 0xff00) >> 8);
-	writel(data, base + DSIPHY_SSC13);
-
-	data = (config->mpll_frac_den & 0xff);
-	writel(data, base + DSIPHY_SSC14);
-
-	data = ((config->mpll_frac_den & 0xff00) >> 8);
-	writel(data, base + DSIPHY_SSC15);
+	/* Downstream: qcom,dsi-pll-ssc-en, 31.5 kHz, 5000 ppm */
+	config->enable_ssc = true;
+	config->ssc_freq = 31500;
+	config->ssc_offset = 5000;
+	pll_12nm_ssc_param_calc(vco_rate, config);
 }
 
-static int dsi_pll_12nm_clk_set_rate(struct clk_hw *hw, unsigned long rate,
-			unsigned long parent_rate)
+static void pll_12nm_ssc_commit(struct dsi_pll_12nm *pll_12nm,
+				struct dsi_pll_config *config)
 {
-	struct dsi_pll_12nm *pll_12nm = to_pll_12nm(hw);
 	void __iomem *base = pll_12nm->phy->pll_base;
-	u32 hsfreqrange, osc_freq_target, m_div, fsm_ovr_ctrl;
-	u32	prop_cntrl = 0x05, int_cntrl = 0x0, gmp_cntrl = 0x1;
-	u32 vco_cntrl, cpbias_cntrl;
-	unsigned int post_div_mux = 0;
-	struct dsi_pll_config config;
-	char data = 0;
-	pr_debug("dsi_pll_12nm_clk_set_rate\n");
-	pll_12nm_setup_config(&config);
 
-	config.vco_current_rate = rate;
+	writel(0x27, base + DSIPHY_SSC0);
+	writel(config->mpll_mint_i & 0xff, base + DSIPHY_SSC7);
+	writel((config->mpll_mint_i & 0xff00) >> 8, base + DSIPHY_SSC8);
+	writel(config->mpll_ssc_peak_i & 0xff, base + DSIPHY_SSC1);
+	writel((config->mpll_ssc_peak_i & 0xff00) >> 8, base + DSIPHY_SSC2);
+	writel((config->mpll_ssc_peak_i & 0xf0000) >> 16, base + DSIPHY_SSC3);
+	writel(config->mpll_stepsize_i & 0xff, base + DSIPHY_SSC4);
+	writel((config->mpll_stepsize_i & 0xff00) >> 8, base + DSIPHY_SSC5);
+	writel((config->mpll_stepsize_i & 0x1f0000) >> 16, base + DSIPHY_SSC6);
+	writel(config->mpll_frac_quot_i & 0xff, base + DSIPHY_SSC10);
+	writel((config->mpll_frac_quot_i & 0xff00) >> 8, base + DSIPHY_SSC11);
+	writel(config->mpll_frac_rem & 0xff, base + DSIPHY_SSC12);
+	writel((config->mpll_frac_rem & 0xff00) >> 8, base + DSIPHY_SSC13);
+	writel(config->mpll_frac_den & 0xff, base + DSIPHY_SSC14);
+	writel((config->mpll_frac_den & 0xff00) >> 8, base + DSIPHY_SSC15);
+}
 
-	vco_cntrl = readl(base + DSIPHY_PLL_VCO_CTRL);
-	vco_cntrl &= 0x30;
-
-	cpbias_cntrl = readl(base + DSIPHY_PLL_CHAR_PUMP_BIAS_CTRL);
-	cpbias_cntrl = ((cpbias_cntrl >> 6) & 0x1);
-
-	if (cpbias_cntrl == 0) {
-		if (vco_cntrl == 0x00)
-			post_div_mux = 0;
-		else if (vco_cntrl == 0x10)
-			post_div_mux = 2;
-		else if (vco_cntrl == 0x20)
-			post_div_mux = 3;
-		else if (vco_cntrl == 0x30)
-			post_div_mux = 4;
-	} else if (cpbias_cntrl == 1) {
-		if (vco_cntrl == 0x30)
-			post_div_mux = 2;
-		else if (vco_cntrl == 0x00)
-			post_div_mux = 5;
-	}
-	
-	u64 target_freq = div_u64(rate, BIT(post_div_mux));
-
-	hsfreqrange = _get_hsfreqrange(target_freq);
-	osc_freq_target = _get_osc_freq_target(target_freq);
-	m_div = (u32) div_u64((rate * 4), VCO_REF_CLK_RATE);
-	fsm_ovr_ctrl = _get_fsm_ovr_ctrl(target_freq);
-
-	if(config.enable_ssc) {
-		pll_12nm_ssc_param_calc(pll_12nm, &config);
-	}
+/*
+ * The whole PLL configuration, in the order of the downstream
+ * pll_db_commit_12nm(). The general-purpose (pixel) clock path uses the
+ * same VCO divider as the bit clock, as the bootloader programs it, so
+ * the pixel divider always divides bit clock / 2.
+ */
+static void pll_12nm_commit(struct dsi_pll_12nm *pll_12nm,
+			    struct dsi_pll_config *config)
+{
+	void __iomem *base = pll_12nm->phy->pll_base;
 
 	writel(0x01, base + DSIPHY_CTRL0);
 	writel(0x05, base + DSIPHY_PLL_CTRL);
 	writel(0x01, base + DSIPHY_SLEWRATE_DDL_LOOP_CTRL);
-
-	data = ((hsfreqrange & 0x7f) | BIT(7));
-	writel(data, base + DSIPHY_HS_FREQ_RAN_SEL);
-
-	data = (osc_freq_target & 0x7f);
-	writel(data, base + DSIPHY_SLEWRATE_DDL_CYC_FRQ_ADJ_0);
-
-	data = ((osc_freq_target & 0xf80) >> 7);
-	writel(data, base + DSIPHY_SLEWRATE_DDL_CYC_FRQ_ADJ_1);
+	writel((config->hsfreqrange & 0x7f) | BIT(7),
+	       base + DSIPHY_HS_FREQ_RAN_SEL);
+	writel((config->vco_cntrl & 0x3f) | BIT(6),
+	       base + DSIPHY_PLL_VCO_CTRL);
+	writel(config->osc_freq_target & 0x7f,
+	       base + DSIPHY_SLEWRATE_DDL_CYC_FRQ_ADJ_0);
+	writel((config->osc_freq_target & 0xf80) >> 7,
+	       base + DSIPHY_SLEWRATE_DDL_CYC_FRQ_ADJ_1);
 	writel(0x30, base + DSIPHY_PLL_INPUT_LOOP_DIV_RAT_CTRL);
-
-	data = (m_div & 0x3f);
-	writel(data, base + DSIPHY_PLL_LOOP_DIV_RATIO_0);
-
-	data = ((m_div & 0xfc0) >> 6);
-	writel(data, base + DSIPHY_PLL_LOOP_DIV_RATIO_1);
+	writel(config->m_div & 0x3f, base + DSIPHY_PLL_LOOP_DIV_RATIO_0);
+	writel((config->m_div & 0xfc0) >> 6,
+	       base + DSIPHY_PLL_LOOP_DIV_RATIO_1);
 	writel(0x60, base + DSIPHY_PLL_INPUT_DIV_PLL_OVR);
-
-	data = (prop_cntrl & 0x3f);
-	writel(data, base + DSIPHY_PLL_PROP_CHRG_PUMP_CTRL);
-
-	data = (int_cntrl & 0x3f);
-	writel(data, base + DSIPHY_PLL_INTEG_CHRG_PUMP_CTRL);
-
-	data = ((gmp_cntrl & 0x3) << 4);
-	writel(data, base + DSIPHY_PLL_GMP_CTRL_DIG_TST);
-
+	writel(0x05, base + DSIPHY_PLL_PROP_CHRG_PUMP_CTRL);	/* prop_cntrl */
+	writel(0x00, base + DSIPHY_PLL_INTEG_CHRG_PUMP_CTRL);	/* int_cntrl */
+	writel(0x1 << 4, base + DSIPHY_PLL_GMP_CTRL_DIG_TST);	/* gmp_cntrl */
+	writel(((config->cpbias_cntrl & 0x1) << 6) | BIT(4),
+	       base + DSIPHY_PLL_CHAR_PUMP_BIAS_CTRL);
+	writel(((pll_12nm->post_div_mux & 0x7) << 5) | 0x5,
+	       base + DSIPHY_PLL_CTRL);
+	writel((pll_12nm->pixel_div - 1) & 0x7f, base + DSIPHY_SSC9);
 	writel(0x03, base + DSIPHY_PLL_ANA_PROG_CTRL);
 	writel(0x50, base + DSIPHY_PLL_ANA_TST_LOCK_ST_OVR_CTRL);
-	writel(fsm_ovr_ctrl, base + DSIPHY_SLEWRATE_FSM_OVR_CTRL);
+	writel(config->fsm_ovr_ctrl, base + DSIPHY_SLEWRATE_FSM_OVR_CTRL);
 	writel(0x01, base + DSIPHY_PLL_PHA_ERR_CTRL_0);
 	writel(0x00, base + DSIPHY_PLL_PHA_ERR_CTRL_1);
 	writel(0xff, base + DSIPHY_PLL_LOCK_FILTER);
@@ -587,103 +539,105 @@ static int dsi_pll_12nm_clk_set_rate(struct clk_hw *hw, unsigned long rate,
 	writel(0x0c, base + DSIPHY_PLL_PRO_DLY_RELOCK);
 	writel(0x02, base + DSIPHY_PLL_LOCK_DET_MODE_SEL);
 
-	if(config.enable_ssc) {
-		pll_12nm_ssc_commit(pll_12nm, &config);
-	}
-	return 0;
+	if (config->enable_ssc)
+		pll_12nm_ssc_commit(pll_12nm, config);
+
+	wmb(); /* make sure register committed before preparing the clocks */
 }
 
-static int dsi_pll_12nm_clk_is_enabled(struct clk_hw *hw)
-{
-	struct dsi_pll_12nm *pll_12nm = to_pll_12nm(hw);
+static void dsi_12nm_phy_hstx_drv_ctrl(struct msm_dsi_phy *phy, bool enable);
 
-	return pll_12nm_poll_for_ready(pll_12nm, POLL_MAX_READS,
-					POLL_TIMEOUT_US);
+/*
+ * VCO
+ */
+
+static int dsi_pll_12nm_clk_set_rate(struct clk_hw *hw, unsigned long rate,
+			unsigned long parent_rate)
+{
+	to_pll_12nm(hw)->vco_rate = rate;
+
+	return 0;
 }
 
 static unsigned long dsi_pll_12nm_clk_recalc_rate(struct clk_hw *hw,
 					unsigned long parent_rate)
 {
+	return to_pll_12nm(hw)->vco_rate;
+}
+
+static int dsi_pll_12nm_clk_determine_rate(struct clk_hw *hw,
+					   struct clk_rate_request *req)
+{
 	struct dsi_pll_12nm *pll_12nm = to_pll_12nm(hw);
-	void __iomem *base = pll_12nm->phy->pll_base;
-	unsigned long vco_current_rate = clk_hw_get_rate(hw);
-	const u64 ref_clk = VCO_REF_CLK_RATE;
-	u64 vco_rate = 0;
-	u32 m_div_5_0 = 0, m_div_11_6 = 0, m_div = 0;
 
-	if (vco_current_rate != 0) {
-		return vco_current_rate;
-	}
+	req->rate = clamp_t(unsigned long, req->rate,
+			    pll_12nm->phy->cfg->min_pll_rate,
+			    pll_12nm->phy->cfg->max_pll_rate);
 
-	m_div_5_0 = readl(base +
-			DSIPHY_PLL_LOOP_DIV_RATIO_0);
-	m_div_5_0 &= 0x3f;
-	m_div_11_6 = readl(base +
-			DSIPHY_PLL_LOOP_DIV_RATIO_1);
-	m_div_11_6 &= 0x3f;
-	m_div = ((m_div_11_6 << 6) | (m_div_5_0));
-	vco_rate = div_u64((ref_clk * m_div), 4);
-
-	pr_debug("vco rate in recalc = %lld\n", vco_rate);
-
-	return (unsigned long)vco_rate;
+	return 0;
 }
 
 static int dsi_pll_12nm_vco_prepare(struct clk_hw *hw)
 {
 	struct dsi_pll_12nm *pll_12nm = to_pll_12nm(hw);
+	struct device *dev = &pll_12nm->phy->pdev->dev;
 	void __iomem *base = pll_12nm->phy->pll_base;
-	u32 data = 0;
-	bool locked;
-	pr_debug("dsi_pll_12nm_vco_prepare\n");
+	struct dsi_pll_config config;
+	u32 sys_ctrl, data;
+
 	if (unlikely(pll_12nm->phy->pll_on))
 		return 0;
 
 	/*
-	 * For cases where  DSI PHY is already enabled like:
-	 * 1.) LP-11 during static screen
-	 * 2.) ULPS during static screen
-	 * 3.) Boot up with cont splash enabled where PHY is programmed in LK
-	 * Execute the Re-lock sequence to enable the DSI PLL.
+	 * No rate has been requested yet, so there is nothing to lock to.
+	 * This happens when a consumer that kept the bootloader's link
+	 * clocks enabled (simple-framebuffer) is reparented to this PLL at
+	 * registration. Leave the hardware alone and let the clk core keep
+	 * its counts balanced; the DSI host sets a rate before it prepares
+	 * the link clocks.
 	 */
-	data = readl(base + DSIPHY_SYS_CTRL);
-	if (data & BIT(7)) {
-		data = readl(base + DSIPHY_PLL_POWERUP_CTRL);
-		data &= ~BIT(1); /* remove ONPLL_OVR_EN bit */
-		data |= 0x1; /* set ONPLL_OVN to 0x1 */
-		writel(data, base + DSIPHY_PLL_POWERUP_CTRL);
-		ndelay(500);
-		writel(0x49, base + DSIPHY_SYS_CTRL);
-		udelay(5);
-		writel(0xc9, base + DSIPHY_SYS_CTRL);
-		udelay(50);
-
-		locked = pll_12nm_poll_for_ready(pll_12nm, POLL_MAX_READS,
-					 POLL_TIMEOUT_US);
-
-		if (unlikely(!locked)) {
-			pr_err("DSI PLL lock failed\n");
-			return -EINVAL;
-		}
-
-		data = readl(base + DSIPHY_PLL_CTRL);
-		data |= 0x01; /* set CLK_SEL bits to 0x1 */
-		writel(data, base + DSIPHY_PLL_CTRL);
-		ndelay(500);
+	if (!pll_12nm->vco_rate) {
+		dev_dbg(dev, "PLL prepare without a rate: hardware untouched\n");
+		return 0;
 	}
+
+	sys_ctrl = readl(base + DSIPHY_SYS_CTRL);
+
+	/*
+	 * Unprepare forces the PLL off through POWERUP_CTRL. Hand control
+	 * back to SYS_CTRL, whether or not the PHY was reset in between
+	 * (downstream does this only when SYS_CTRL still has BIT(7) set).
+	 */
+	data = readl(base + DSIPHY_PLL_POWERUP_CTRL);
+	data &= ~BIT(1); /* remove ONPLL_OVR_EN bit */
+	data |= 0x1; /* set ONPLL_OVN to 0x1 */
+	writel(data, base + DSIPHY_PLL_POWERUP_CTRL);
+	ndelay(500); /* h/w recommended delay */
+
+	pll_12nm_calc_config(pll_12nm, &config);
+	pll_12nm_commit(pll_12nm, &config);
 
 	writel(0x49, base + DSIPHY_SYS_CTRL);
-	udelay(5);
+	wmb(); /* make sure register committed before enabling branch clocks */
+	udelay(5); /* h/w recommended delay */
 	writel(0xc9, base + DSIPHY_SYS_CTRL);
-	udelay(50);
+	wmb(); /* make sure register committed before enabling branch clocks */
+	udelay(50); /* h/w recommended delay */
 
-	locked = pll_12nm_poll_for_ready(pll_12nm, POLL_MAX_READS,
-					 POLL_TIMEOUT_US);
-
-	if (unlikely(!locked)) {
-		pr_err("DSI PLL lock failed after retry\n");
+	if (!pll_12nm_poll_for_ready(pll_12nm)) {
+		dev_err(dev,
+			"DSI PLL lock failed: vco %lu, postdiv mux %u, pixel div %u, STAT0 %#x, SYS_CTRL %#x -> %#x, POWERUP_CTRL %#x\n",
+			pll_12nm->vco_rate, pll_12nm->post_div_mux,
+			pll_12nm->pixel_div, readl(base + DSIPHY_STAT0),
+			sys_ctrl, readl(base + DSIPHY_SYS_CTRL),
+			readl(base + DSIPHY_PLL_POWERUP_CTRL));
 		return -EINVAL;
 	}
+
+	dev_dbg(dev,
+		"DSI PLL locked: vco %lu, postdiv mux %u, pixel div %u, hsfreqrange %#x, vco_cntrl %#x, m_div %u, SYS_CTRL was %#x\n",
+		pll_12nm->vco_rate, pll_12nm->post_div_mux, pll_12nm->pixel_div,
+		config.hsfreqrange, config.vco_cntrl, config.m_div, sys_ctrl);
 
 	pll_12nm->phy->pll_on = true;
 
@@ -714,20 +668,9 @@ static void dsi_pll_12nm_vco_unprepare(struct clk_hw *hw)
 	data |= BIT(1); /* set ONPLL_OVR_EN to 0x1 */
 	writel(data, base + DSIPHY_PLL_POWERUP_CTRL);
 	ndelay(500);
+	wmb(); /* make sure register committed before disabling branch clocks */
 
 	pll_12nm->phy->pll_on = false;
-}
-
-static int dsi_pll_12nm_clk_determine_rate(struct clk_hw *hw,
-					   struct clk_rate_request *req)
-{
-	struct dsi_pll_12nm *pll_12nm = to_pll_12nm(hw);
-
-	req->rate = clamp_t(unsigned long, req->rate,
-			    pll_12nm->phy->cfg->min_pll_rate,
-			    pll_12nm->phy->cfg->max_pll_rate);
-
-	return 0;
 }
 
 static int dsi_pll_12nm_clk_enable(struct clk_hw *hw)
@@ -735,7 +678,8 @@ static int dsi_pll_12nm_clk_enable(struct clk_hw *hw)
 	struct dsi_pll_12nm *pll_12nm = to_pll_12nm(hw);
 	void __iomem *base = pll_12nm->phy->pll_base;
 	u32 data = 0;
-	pr_debug("dsi_pll_12nm_clk_enable\n");
+
+	/* See dsi_pll_12nm_vco_prepare(): prepared without a rate */
 	if (unlikely(!pll_12nm->phy->pll_on))
 		return 0;
 
@@ -744,7 +688,23 @@ static int dsi_pll_12nm_clk_enable(struct clk_hw *hw)
 	writel(data, base + DSIPHY_SSC0);
 	wmb(); /* make sure register committed before enabling branch clocks */
 
+	/*
+	 * Downstream (and the bootloader) turn the HS TX drivers on once
+	 * the PLL is locked and feeds the link clocks, not before.
+	 */
+	dsi_12nm_phy_hstx_drv_ctrl(pll_12nm->phy, true);
+
 	return 0;
+}
+
+static void dsi_pll_12nm_clk_disable(struct clk_hw *hw)
+{
+	struct dsi_pll_12nm *pll_12nm = to_pll_12nm(hw);
+
+	if (unlikely(!pll_12nm->phy->pll_on))
+		return;
+
+	dsi_12nm_phy_hstx_drv_ctrl(pll_12nm->phy, false);
 }
 
 static const struct clk_ops clk_ops_dsi_pll_12nm_vco = {
@@ -753,124 +713,22 @@ static const struct clk_ops clk_ops_dsi_pll_12nm_vco = {
 	.recalc_rate = dsi_pll_12nm_clk_recalc_rate,
 	.prepare = dsi_pll_12nm_vco_prepare,
 	.unprepare = dsi_pll_12nm_vco_unprepare,
-	.is_enabled = dsi_pll_12nm_clk_is_enabled,
 	.enable = dsi_pll_12nm_clk_enable,
+	.disable = dsi_pll_12nm_clk_disable,
 };
 
-#define div_mask(width)	((1 << (width)) - 1)
+/*
+ * Post divider mux: VCO / 1, 2, 4, 8, 16, 32
+ */
+
 static u8 dsi_pll_12nm_postdiv_get_parent(struct clk_hw *hw)
 {
-	struct dsi_pll_12nm_postdiv *postdiv = to_pll_12nm_postdiv(hw);
-	struct dsi_pll_12nm *pll_12nm = postdiv->pll;
-	void __iomem *base = pll_12nm->phy->pll_base;
-	u32 val = 0, vco_cntrl = 0, cpbias_cntrl = 0;
-
-	vco_cntrl = readl(base + DSIPHY_PLL_VCO_CTRL);
-	vco_cntrl &= 0x30;
-
-	cpbias_cntrl = readl(base +
-		DSIPHY_PLL_CHAR_PUMP_BIAS_CTRL);
-	cpbias_cntrl = ((cpbias_cntrl >> 6) & 0x1);
-
-	if (cpbias_cntrl == 0) {
-		if (vco_cntrl == 0x00)
-			val = 0;
-		else if (vco_cntrl == 0x10)
-			val = 2;
-		else if (vco_cntrl == 0x20)
-			val = 3;
-		else if (vco_cntrl == 0x30)
-			val = 4;
-	} else if (cpbias_cntrl == 1) {
-		if (vco_cntrl == 0x30)
-			val = 2;
-		else if (vco_cntrl == 0x00)
-			val = 5;
-	}
-
-	return val;
+	return postdiv_to_pll_12nm(hw)->post_div_mux;
 }
 
 static int dsi_pll_12nm_postdiv_set_parent(struct clk_hw *hw, u8 index)
 {
-	struct dsi_pll_12nm_postdiv *postdiv = to_pll_12nm_postdiv(hw);
-	struct dsi_pll_12nm *pll_12nm = postdiv->pll;
-	void __iomem *base = pll_12nm->phy->base;
-	spinlock_t *lock = &pll_12nm->postdiv_lock;
-	unsigned long flags = 0;
-	u32 vco_cntrl = 0, cpbias_cntrl = 0;
-	char data = 0;
-
-	long long vco_rate = clk_hw_get_rate(pll_12nm->phy->vco_hw);
-	pr_debug("vco rate = %lld\n", vco_rate);
-
-	spin_lock_irqsave(lock, flags);
-
-	long long rate = div_u64(vco_rate, BIT(index));
-	u64 target_freq_mhz = div_u64(rate, 1000000);
-
-	if (index == 0) {
-		vco_cntrl = 0x00;
-		cpbias_cntrl = 0;
-	} else if (index == 1) {
-		vco_cntrl = 0x30;
-		cpbias_cntrl = 1;
-	} else if (index == 2) {
-		vco_cntrl = 0x10;
-		cpbias_cntrl = 0;
-	} else if (index == 3) {
-		vco_cntrl = 0x20;
-		cpbias_cntrl = 0;
-	} else if (index == 4) {
-		vco_cntrl = 0x30;
-		cpbias_cntrl = 0;
-	} else if (index == 5) {
-		vco_cntrl = 0x00;
-		cpbias_cntrl = 1;
-	} else {
-		pr_debug("%d index not found\n", index);
-	}
-
-	if (target_freq_mhz <= 1250 && target_freq_mhz >= 1092)
-		vco_cntrl = vco_cntrl | 2;
-	else if (target_freq_mhz < 1092 && target_freq_mhz >= 950)
-		vco_cntrl =  vco_cntrl | 3;
-	else if (target_freq_mhz < 950 && target_freq_mhz >= 712)
-		vco_cntrl = vco_cntrl | 1;
-	else if (target_freq_mhz < 712 && target_freq_mhz >= 546)
-		vco_cntrl =  vco_cntrl | 2;
-	else if (target_freq_mhz < 546 && target_freq_mhz >= 475)
-		vco_cntrl = vco_cntrl | 3;
-	else if (target_freq_mhz < 475 && target_freq_mhz >= 356)
-		vco_cntrl =  vco_cntrl | 1;
-	else if (target_freq_mhz < 356 && target_freq_mhz >= 273)
-		vco_cntrl = vco_cntrl | 2;
-	else if (target_freq_mhz < 273 && target_freq_mhz >= 237)
-		vco_cntrl =  vco_cntrl | 3;
-	else if (target_freq_mhz < 237 && target_freq_mhz >= 178)
-		vco_cntrl = vco_cntrl | 1;
-	else if (target_freq_mhz < 178 && target_freq_mhz >= 136)
-		vco_cntrl =  vco_cntrl | 2;
-	else if (target_freq_mhz < 136 && target_freq_mhz >= 118)
-		vco_cntrl = vco_cntrl | 3;
-	else if (target_freq_mhz < 118 && target_freq_mhz >= 89)
-		vco_cntrl =  vco_cntrl | 1;
-	else if (target_freq_mhz < 89 && target_freq_mhz >= 68)
-		vco_cntrl = vco_cntrl | 2;
-	else if (target_freq_mhz < 68 && target_freq_mhz >= 57)
-		vco_cntrl =  vco_cntrl | 3;
-	else if (target_freq_mhz < 57 && target_freq_mhz >= 44)
-		vco_cntrl = vco_cntrl | 1;
-	else
-		vco_cntrl =  vco_cntrl | 2;
-
-	data = ((vco_cntrl & 0x3f) | BIT(6));
-	writel(data, base +  DSIPHY_PLL_VCO_CTRL);
-
-	data = ((cpbias_cntrl & 0x1) << 6) | BIT(4);
-	writel(data, base +  DSIPHY_PLL_CHAR_PUMP_BIAS_CTRL);
-
-	spin_unlock_irqrestore(lock, flags);
+	postdiv_to_pll_12nm(hw)->post_div_mux = index;
 
 	return 0;
 }
@@ -878,9 +736,7 @@ static int dsi_pll_12nm_postdiv_set_parent(struct clk_hw *hw, u8 index)
 static int dsi_pll_12nm_postdiv_determine_rate(struct clk_hw *hw,
 				  struct clk_rate_request *req)
 {
-	struct dsi_pll_12nm_postdiv *postdiv = to_pll_12nm_postdiv(hw);
-
-	return clk_mux_determine_rate_flags(hw, req, postdiv->flags);
+	return clk_mux_determine_rate_flags(hw, req, 0);
 }
 
 static const struct clk_ops clk_ops_dsi_pll_12nm_postdiv = {
@@ -889,163 +745,50 @@ static const struct clk_ops clk_ops_dsi_pll_12nm_postdiv = {
 	.determine_rate = dsi_pll_12nm_postdiv_determine_rate,
 };
 
-static u8 dsi_pll_12nm_gpdiv_get_parent(struct clk_hw *hw)
-{
-	struct dsi_pll_12nm_gpdiv *gpdiv = to_pll_12nm_gpdiv(hw);
-	struct dsi_pll_12nm *pll_12nm = gpdiv->pll;
-	void __iomem *base = pll_12nm->phy->pll_base;
-	u32 val = 0;
-
-	val = readl(base + DSIPHY_PLL_CTRL);
-	val = (val >> 5) & 0x7;
-	pr_debug("get_gp_val = %u\n", val);
-
-	return val;
-}
-
-static int dsi_pll_12nm_gpdiv_set_parent(struct clk_hw *hw, u8 index)
-{
-	struct dsi_pll_12nm_gpdiv *gpdiv = to_pll_12nm_gpdiv(hw);
-	struct dsi_pll_12nm *pll_12nm = gpdiv->pll;
-	void __iomem *base = pll_12nm->phy->base;
-	spinlock_t *lock = &pll_12nm->gpdiv_lock;
-	unsigned long flags = 0;
-	u32 val = 0;
-
-	spin_lock_irqsave(lock, flags);
-
-	val = ((index & 0x7) << 5) | 0x5;
-	pr_debug("set_gp_val = %u\n", val);
-	writel(val, base +  DSIPHY_PLL_CTRL);
-
-	spin_unlock_irqrestore(lock, flags);
-
-	return 0;
-}
-
-static int dsi_pll_12nm_gpdiv_determine_rate(struct clk_hw *hw,
-				  struct clk_rate_request *req)
-{
-	struct dsi_pll_12nm_gpdiv *gpdiv = to_pll_12nm_gpdiv(hw);
-
-	return clk_mux_determine_rate_flags(hw, req, gpdiv->flags);
-}
-
-static const struct clk_ops clk_ops_dsi_pll_12nm_gpdiv = {
-	.get_parent = dsi_pll_12nm_gpdiv_get_parent,
-	.set_parent = dsi_pll_12nm_gpdiv_set_parent,
-	.determine_rate = dsi_pll_12nm_gpdiv_determine_rate,
-};
-
-#define div_mask(width)	((1 << (width)) - 1)
 /*
- * PLL Callbacks
+ * Pixel clock divider: (bit clock / 2) / 1..128. It never changes the
+ * rate of its parent, which the byte clock owns.
  */
 
-static void dsi_12nm_pll_save_state(struct msm_dsi_phy *phy)
+static unsigned int dsi_pll_12nm_pixel_div(unsigned long rate,
+					   unsigned long parent_rate)
 {
-	struct dsi_pll_12nm *pll_12nm = to_pll_12nm(phy->vco_hw);
-	struct pll_12nm_cached_state *cached_state = &pll_12nm->cached_state;
-	void __iomem *base = pll_12nm->phy->pll_base;
+	if (!rate)
+		return PIXEL_DIV_MAX;
 
-	cached_state->cfg0 = readl(base + DSIPHY_PLL_VCO_CTRL);
-	cached_state->cfg1 = readl(base + DSIPHY_PLL_CHAR_PUMP_BIAS_CTRL);
-	cached_state->postdiv1 = readl(base + DSIPHY_PLL_CTRL);
-	cached_state->postdiv3 = readl(base + DSIPHY_SSC9);
-	if (dsi_pll_12nm_clk_is_enabled(phy->vco_hw))
-		cached_state->vco_rate = clk_hw_get_rate(phy->vco_hw);
-	else
-		cached_state->vco_rate = 0;
+	return clamp_t(unsigned long, DIV_ROUND_CLOSEST(parent_rate, rate),
+		       1, PIXEL_DIV_MAX);
 }
 
-static int dsi_12nm_pll_restore_state(struct msm_dsi_phy *phy)
+static unsigned long dsi_pll_12nm_pixel_recalc_rate(struct clk_hw *hw,
+						    unsigned long parent_rate)
 {
-	struct dsi_pll_12nm *pll_12nm = to_pll_12nm(phy->vco_hw);
-	struct pll_12nm_cached_state *cached_state = &pll_12nm->cached_state;
-	void __iomem *base = pll_12nm->phy->pll_base;
-	int ret;
+	return parent_rate / pixel_div_to_pll_12nm(hw)->pixel_div;
+}
 
-	ret = dsi_pll_12nm_clk_set_rate(phy->vco_hw,
-					cached_state->vco_rate, 0);
-	if (ret) {
-		DRM_DEV_ERROR(&pll_12nm->phy->pdev->dev,
-			"restore vco rate failed. ret=%d\n", ret);
-		return ret;
-	}
-
-	writel(cached_state->cfg0, base + DSIPHY_PLL_VCO_CTRL);
-	writel(cached_state->cfg1, base + DSIPHY_PLL_CHAR_PUMP_BIAS_CTRL);
-	writel(cached_state->postdiv3, base + DSIPHY_PLL_CTRL);
-	writel(cached_state->postdiv1, base + DSIPHY_SSC9);
+static int dsi_pll_12nm_pixel_determine_rate(struct clk_hw *hw,
+					     struct clk_rate_request *req)
+{
+	req->rate = req->best_parent_rate /
+		dsi_pll_12nm_pixel_div(req->rate, req->best_parent_rate);
 
 	return 0;
 }
 
-static struct clk_hw *pll_12nm_postdiv_register(struct dsi_pll_12nm *pll_12nm,
-						const char *name,
-						const struct clk_hw **parent_hws,
-						unsigned long flags)
+static int dsi_pll_12nm_pixel_set_rate(struct clk_hw *hw, unsigned long rate,
+				       unsigned long parent_rate)
 {
-	struct dsi_pll_12nm_postdiv *pll_postdiv;
-	struct device *dev = &pll_12nm->phy->pdev->dev;
-	struct clk_init_data postdiv_init = {
-		.parent_hws = parent_hws,
-		.num_parents = 6,
-		.name = name,
-		.flags = flags,
-		.ops = &clk_ops_dsi_pll_12nm_postdiv,
-	};
-	int ret;
+	pixel_div_to_pll_12nm(hw)->pixel_div =
+		dsi_pll_12nm_pixel_div(rate, parent_rate);
 
-	pll_postdiv = devm_kzalloc(dev, sizeof(*pll_postdiv), GFP_KERNEL);
-	if (!pll_postdiv)
-		return ERR_PTR(-ENOMEM);
-
-	pll_postdiv->pll = pll_12nm;
-	pll_postdiv->shift = 0;
-	pll_postdiv->width = 3;
-	pll_postdiv->flags = flags;
-	pll_postdiv->hw.init = &postdiv_init;
-
-	ret = devm_clk_hw_register(dev, &pll_postdiv->hw);
-	if (ret)
-		return ERR_PTR(ret);
-
-	return &pll_postdiv->hw;
+	return 0;
 }
 
-static struct clk_hw *pll_12nm_gpdiv_register(struct dsi_pll_12nm *pll_12nm,
-						const char *name,
-						const struct clk_hw **parent_hws,
-						unsigned long flags)
-{
-	struct dsi_pll_12nm_gpdiv *pll_gpdiv;
-	struct device *dev = &pll_12nm->phy->pdev->dev;
-	struct clk_init_data gpdiv_init = {
-		.parent_hws = parent_hws,
-		.num_parents = 6,
-		.name = name,
-		.flags = flags,
-		.ops = &clk_ops_dsi_pll_12nm_gpdiv,
-	};
-	int ret;
-
-	pll_gpdiv = devm_kzalloc(dev, sizeof(*pll_gpdiv), GFP_KERNEL);
-	if (!pll_gpdiv)
-		return ERR_PTR(-ENOMEM);
-
-	pll_gpdiv->pll = pll_12nm;
-	pll_gpdiv->shift = 0;
-	pll_gpdiv->width = 3;
-	pll_gpdiv->flags = flags;
-	pll_gpdiv->hw.init = &gpdiv_init;
-
-	ret = devm_clk_hw_register(dev, &pll_gpdiv->hw);
-	if (ret)
-		return ERR_PTR(ret);
-
-	return &pll_gpdiv->hw;
-}
+static const struct clk_ops clk_ops_dsi_pll_12nm_pixel = {
+	.recalc_rate = dsi_pll_12nm_pixel_recalc_rate,
+	.determine_rate = dsi_pll_12nm_pixel_determine_rate,
+	.set_rate = dsi_pll_12nm_pixel_set_rate,
+};
 
 static int pll_12nm_register(struct dsi_pll_12nm *pll_12nm, struct clk_hw **provided_clocks)
 {
@@ -1059,11 +802,25 @@ static int pll_12nm_register(struct dsi_pll_12nm *pll_12nm, struct clk_hw **prov
 		.flags = CLK_IGNORE_UNUSED,
 		.ops = &clk_ops_dsi_pll_12nm_vco,
 	};
+	const struct clk_hw *postdiv_hws[6];
+	struct clk_init_data postdiv_mux_init = {
+		.parent_hws = postdiv_hws,
+		.num_parents = ARRAY_SIZE(postdiv_hws),
+		.name = clk_name,
+		.flags = CLK_SET_RATE_PARENT,
+		.ops = &clk_ops_dsi_pll_12nm_postdiv,
+	};
+	struct clk_init_data pixel_div_init = {
+		.parent_hws = (const struct clk_hw *[]) {
+			&pll_12nm->postdiv_mux_hw,
+		},
+		.num_parents = 1,
+		.name = clk_name,
+		.ops = &clk_ops_dsi_pll_12nm_pixel,
+	};
 	struct device *dev = &pll_12nm->phy->pdev->dev;
-	struct clk_hw *hw, *post_div_mux, *gp_div_mux;
-	struct clk_hw *postdiv1, *postdiv2, *postdiv4, *postdiv8, *postdiv16, *postdiv32;
-	struct clk_hw *gpdiv1, *gpdiv2, *gpdiv4, *gpdiv8, *gpdiv16, *gpdiv32;
-	int ret;
+	struct clk_hw *hw;
+	int i, ret;
 
 	DBG("%d", pll_12nm->phy->id);
 
@@ -1073,110 +830,36 @@ static int pll_12nm_register(struct dsi_pll_12nm *pll_12nm, struct clk_hw **prov
 	if (ret)
 		return ret;
 
-	snprintf(clk_name, sizeof(clk_name), "dsi%dpostdiv%d_clk", pll_12nm->phy->id, 1);
-	postdiv1 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, CLK_SET_RATE_PARENT, 1, 1);
-	if (IS_ERR(postdiv1))
-		return PTR_ERR(postdiv1);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dpostdiv%d_clk", pll_12nm->phy->id, 2);
-	postdiv2 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, CLK_SET_RATE_PARENT, 1, 2);
-	if (IS_ERR(postdiv2))
-		return PTR_ERR(postdiv2);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dpostdiv%d_clk", pll_12nm->phy->id, 4);
-	postdiv4 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, CLK_SET_RATE_PARENT, 1, 4);
-	if (IS_ERR(postdiv4))
-		return PTR_ERR(postdiv4);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dpostdiv%d_clk", pll_12nm->phy->id, 8);
-	postdiv8 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, CLK_SET_RATE_PARENT, 1, 8);
-	if (IS_ERR(postdiv8))
-		return PTR_ERR(postdiv8);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dpostdiv%d_clk", pll_12nm->phy->id, 16);
-	postdiv16 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, CLK_SET_RATE_PARENT, 1, 16);
-	if (IS_ERR(postdiv16))
-		return PTR_ERR(postdiv16);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dpostdiv%d_clk", pll_12nm->phy->id, 32);
-	postdiv32 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, CLK_SET_RATE_PARENT, 1, 32);
-	if (IS_ERR(postdiv32))
-		return PTR_ERR(postdiv32);
+	for (i = 0; i < ARRAY_SIZE(postdiv_hws); i++) {
+		snprintf(clk_name, sizeof(clk_name), "dsi%dpostdiv%d_clk",
+			 pll_12nm->phy->id, 1 << i);
+		hw = devm_clk_hw_register_fixed_factor_parent_hw(dev,
+			clk_name, &pll_12nm->clk_hw, CLK_SET_RATE_PARENT,
+			1, 1 << i);
+		if (IS_ERR(hw))
+			return PTR_ERR(hw);
+		postdiv_hws[i] = hw;
+	}
 
 	snprintf(clk_name, sizeof(clk_name), "dsi%dpostdiv_mux", pll_12nm->phy->id);
-	post_div_mux = pll_12nm_postdiv_register(pll_12nm, clk_name,
-			((const struct clk_hw *[]){
-				postdiv1, postdiv2, postdiv4, postdiv8, postdiv16, postdiv32
-			}), CLK_SET_RATE_PARENT);
-	if (IS_ERR(post_div_mux))
-		return PTR_ERR(post_div_mux);
+	pll_12nm->postdiv_mux_hw.init = &postdiv_mux_init;
+	ret = devm_clk_hw_register(dev, &pll_12nm->postdiv_mux_hw);
+	if (ret)
+		return ret;
 
 	snprintf(clk_name, sizeof(clk_name), "dsi%dpllbyte", pll_12nm->phy->id);
 	hw = devm_clk_hw_register_fixed_factor_parent_hw(dev, clk_name,
-			post_div_mux, CLK_SET_RATE_PARENT, 1, 4);
+			&pll_12nm->postdiv_mux_hw, CLK_SET_RATE_PARENT, 1, 4);
 	if (IS_ERR(hw))
 		return PTR_ERR(hw);
 	provided_clocks[DSI_BYTE_PLL_CLK] = hw;
 
-	snprintf(clk_name, sizeof(clk_name), "dsi%dgpdiv%d_clk", pll_12nm->phy->id, 1);
-	gpdiv1 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, 0, 1, 1);
-	if (IS_ERR(gpdiv1))
-		return PTR_ERR(gpdiv1);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dgpdiv%d_clk", pll_12nm->phy->id, 2);
-	gpdiv2 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, 0, 1, 2);
-	if (IS_ERR(gpdiv2))
-		return PTR_ERR(gpdiv2);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dgpdiv%d_clk", pll_12nm->phy->id, 4);
-	gpdiv4 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, 0, 1, 4);
-	if (IS_ERR(gpdiv4))
-		return PTR_ERR(gpdiv4);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dgpdiv%d_clk", pll_12nm->phy->id, 8);
-	gpdiv8 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, 0, 1, 8);
-	if (IS_ERR(gpdiv8))
-		return PTR_ERR(gpdiv8);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dgpdiv%d_clk", pll_12nm->phy->id, 16);
-	gpdiv16 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, 0, 1, 16);
-	if (IS_ERR(gpdiv16))
-		return PTR_ERR(gpdiv16);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dgpdiv%d_clk", pll_12nm->phy->id, 32);
-	gpdiv32 = devm_clk_hw_register_fixed_factor_parent_hw(dev,
-		clk_name, &pll_12nm->clk_hw, 0, 1, 32);
-	if (IS_ERR(gpdiv32))
-		return PTR_ERR(gpdiv32);
-
-	snprintf(clk_name, sizeof(clk_name), "dsi%dgpdiv_mux", pll_12nm->phy->id);
-	gp_div_mux = pll_12nm_gpdiv_register(pll_12nm, clk_name,
-			((const struct clk_hw *[]){
-				gpdiv1, gpdiv2, gpdiv4, gpdiv8, gpdiv16, gpdiv32
-			}), CLK_SET_RATE_PARENT);
-	if (IS_ERR(gp_div_mux))
-		return PTR_ERR(gp_div_mux);	
-
 	snprintf(clk_name, sizeof(clk_name), "dsi%dpll", pll_12nm->phy->id);
-	hw = devm_clk_hw_register_divider_parent_hw(dev, clk_name,
-			gp_div_mux, 0, pll_12nm->phy->pll_base +
-				DSIPHY_SSC9,
-			0, 8, 0, NULL);
-
-	if (IS_ERR(hw))
-		return PTR_ERR(hw);
-	provided_clocks[DSI_PIXEL_PLL_CLK] = hw;
+	pll_12nm->pixel_div_hw.init = &pixel_div_init;
+	ret = devm_clk_hw_register(dev, &pll_12nm->pixel_div_hw);
+	if (ret)
+		return ret;
+	provided_clocks[DSI_PIXEL_PLL_CLK] = &pll_12nm->pixel_div_hw;
 
 	return 0;
 }
@@ -1195,6 +878,11 @@ static int dsi_pll_12nm_init(struct msm_dsi_phy *phy)
 		return -ENOMEM;
 
 	pll_12nm->phy = phy;
+	/*
+	 * Nothing is taken over from the bootloader: the first prepare after
+	 * a rate request programs the PLL from scratch.
+	 */
+	pll_12nm->pixel_div = 1;
 
 	ret = pll_12nm_register(pll_12nm, phy->provided_clocks->hws);
 	if (ret) {
@@ -1203,8 +891,6 @@ static int dsi_pll_12nm_init(struct msm_dsi_phy *phy)
 	}
 
 	phy->vco_hw = &pll_12nm->clk_hw;
-	long long rate = clk_hw_get_rate(phy->vco_hw);
-	pr_debug("vco rate = %lld\n", rate);
 
 	return 0;
 }
@@ -1312,6 +998,8 @@ static int dsi_12nm_phy_enable(struct msm_dsi_phy *phy,
 
 static void dsi_12nm_phy_disable(struct msm_dsi_phy *phy)
 {
+	dsi_12nm_phy_hstx_drv_ctrl(phy, false);
+
 	writel(BIT(0) | BIT(3), phy->base + SYS_CTRL);
 
 	/*
@@ -1321,8 +1009,8 @@ static void dsi_12nm_phy_disable(struct msm_dsi_phy *phy)
 	wmb();
 }
 
-static void mdss_dsi_12nm_phy_hstx_drv_ctrl(struct msm_dsi_phy *phy,
-				bool enable)
+/* Called by the PLL clock: on once it feeds the link clocks, off before it stops */
+static void dsi_12nm_phy_hstx_drv_ctrl(struct msm_dsi_phy *phy, bool enable)
 {
 	u32 data = 0;
 
@@ -1349,9 +1037,6 @@ const struct msm_dsi_phy_cfg dsi_phy_12nm_cfgs = {
 		.enable = dsi_12nm_phy_enable,
 		.disable = dsi_12nm_phy_disable,
 		.pll_init = dsi_pll_12nm_init,
-		.save_pll_state = dsi_12nm_pll_save_state,
-		.restore_pll_state = dsi_12nm_pll_restore_state,
-		.hstx_drv_ctrl = mdss_dsi_12nm_phy_hstx_drv_ctrl,
 	},
 	.min_pll_rate = VCO_MIN_RATE,
 	.max_pll_rate = VCO_MAX_RATE,
