@@ -321,13 +321,13 @@ static void wcn36xx_smd_set_sta_default_ht_params(
 {
 	sta_params->ht_capable = 1;
 	sta_params->tx_channel_width_set = 1;
-	sta_params->lsig_txop_protection = 1;
+	sta_params->lsig_txop_protection = 0;
 	sta_params->max_ampdu_size = 3;
 	sta_params->max_ampdu_density = 5;
 	sta_params->max_amsdu_size = 0;
 	sta_params->sgi_20Mhz = 1;
 	sta_params->sgi_40mhz = 1;
-	sta_params->green_field_capable = 1;
+	sta_params->green_field_capable = 0;
 	sta_params->delayed_ba_support = 0;
 	sta_params->dsss_cck_mode_40mhz = 1;
 }
