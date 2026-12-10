@@ -298,6 +298,10 @@ void a5xx_preempt_fini(struct msm_gpu *gpu)
 	for (i = 0; i < gpu->nr_rings; i++) {
 		msm_gem_kernel_put(a5xx_gpu->preempt_bo[i], gpu->vm);
 		msm_gem_kernel_put(a5xx_gpu->preempt_counters_bo[i], gpu->vm);
+		a5xx_gpu->preempt_bo[i] = NULL;
+		a5xx_gpu->preempt_counters_bo[i] = NULL;
+		a5xx_gpu->preempt_iova[i] = 0;
+		a5xx_gpu->preempt[i] = NULL;
 	}
 }
 
