@@ -242,8 +242,6 @@ static void wcn36xx_smd_set_bss_ht_params(struct ieee80211_vif *vif,
 			   IEEE80211_HT_OP_MODE_NON_GF_STA_PRSNT);
 		/* IEEE80211_HT_STBC_PARAM_DUAL_CTS_PROT */
 		bss_params->dual_cts_protection = 0;
-		/* IEEE80211_HT_OP_MODE_PROTECTION_20MHZ */
-		bss_params->ht20_coexist = 0;
 	}
 }
 
@@ -1523,6 +1521,47 @@ out:
 	return ret;
 }
 
+/*
+ * The firmware takes from the host whether to protect its OFDM and HT
+ * transmissions (RTS/CTS or CTS-to-self). A station derives that from what
+ * its AP announces: Use_Protection in the ERP element and the protection
+ * mode in the HT Operation element.
+ */
+static void wcn36xx_smd_get_bss_prot(struct wcn36xx *wcn,
+				     struct ieee80211_vif *vif, bool ht,
+				     struct wcn36xx_bss_prot *prot)
+{
+	struct ieee80211_bss_conf *conf = &vif->bss_conf;
+	u16 ht_prot = conf->ht_operation_mode & IEEE80211_HT_OP_MODE_PROTECTION;
+	bool nonht;
+
+	memset(prot, 0, sizeof(*prot));
+	/* Only the 2.4 GHz CCK rates have a long preamble */
+	prot->short_preamble = 1;
+	prot->short_slot_time = conf->use_short_slot;
+
+	if (vif->type != NL80211_IFTYPE_STATION)
+		return;
+
+	nonht = ht && (ht_prot == IEEE80211_HT_OP_MODE_PROTECTION_NONMEMBER ||
+		       ht_prot == IEEE80211_HT_OP_MODE_PROTECTION_NONHT_MIXED);
+
+	if (WCN36XX_BAND(wcn) == NL80211_BAND_5GHZ) {
+		prot->lla_coexist = nonht;
+	} else {
+		prot->short_preamble = conf->use_short_preamble;
+		prot->llb_coexist = conf->use_cts_prot;
+		/* Protection against 11b stations covers 11g ones as well */
+		prot->llg_coexist = nonht && !prot->llb_coexist;
+	}
+
+	prot->ht20_coexist =
+		ht && ht_prot == IEEE80211_HT_OP_MODE_PROTECTION_20MHZ;
+	prot->lln_non_gf_coexist =
+		ht && (conf->ht_operation_mode &
+		       IEEE80211_HT_OP_MODE_NON_GF_STA_PRSNT);
+}
+
 static void wcn36xx_smd_set_bss_params(struct wcn36xx *wcn,
 				       struct ieee80211_vif *vif,
 				       struct ieee80211_sta *sta,
@@ -1565,10 +1604,19 @@ static void wcn36xx_smd_set_bss_params(struct wcn36xx *wcn,
 	else
 		bss->nw_type = WCN36XX_HAL_11N_NW_TYPE;
 
-	bss->short_slot_time_supported = vif->bss_conf.use_short_slot;
-	bss->lla_coexist = 0;
-	bss->llb_coexist = 0;
-	bss->llg_coexist = 0;
+	vif_priv->bss_ht = sta && sta->deflink.ht_cap.ht_supported;
+	wcn36xx_smd_get_bss_prot(wcn, vif, vif_priv->bss_ht, &vif_priv->prot);
+	/*
+	 * CONFIG_BSS has no preamble field: the firmware starts from
+	 * short_preamble_supported in the station parameters.
+	 */
+	vif_priv->prot.short_preamble = 1;
+
+	bss->short_slot_time_supported = vif_priv->prot.short_slot_time;
+	bss->lla_coexist = vif_priv->prot.lla_coexist;
+	bss->llb_coexist = vif_priv->prot.llb_coexist;
+	bss->llg_coexist = vif_priv->prot.llg_coexist;
+	bss->ht20_coexist = vif_priv->prot.ht20_coexist;
 	bss->rifs_mode = 0;
 	bss->beacon_interval = vif->bss_conf.beacon_int;
 	bss->dtim_period = vif_priv->dtim_period;
@@ -1845,6 +1893,83 @@ int wcn36xx_smd_config_bss(struct wcn36xx *wcn, struct ieee80211_vif *vif,
 	if (ret)
 		wcn36xx_err("hal_config_bss response failed err=%d\n", ret);
 
+out:
+	mutex_unlock(&wcn->hal_mutex);
+	return ret;
+}
+
+/*
+ * Send the firmware the protection settings that differ from the ones it
+ * holds. CONFIG_BSS sets them at association only, and the AP changes them
+ * in its beacons as legacy stations come and go.
+ */
+int wcn36xx_smd_update_bss_prot(struct wcn36xx *wcn, struct ieee80211_vif *vif)
+{
+	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
+	struct update_beacon_req_msg msg_body;
+	struct wcn36xx_bss_prot prot;
+	u16 changed = 0;
+	int ret = 0;
+
+	mutex_lock(&wcn->hal_mutex);
+
+	if (vif_priv->bss_index == WCN36XX_HAL_BSS_INVALID_IDX)
+		goto out;
+
+	wcn36xx_smd_get_bss_prot(wcn, vif, vif_priv->bss_ht, &prot);
+
+	if (prot.short_preamble != vif_priv->prot.short_preamble)
+		changed |= WCN36XX_HAL_BCN_SHORT_PREAMBLE_CHANGED;
+	if (prot.short_slot_time != vif_priv->prot.short_slot_time)
+		changed |= WCN36XX_HAL_BCN_SHORT_SLOT_TIME_CHANGED;
+	if (prot.lla_coexist != vif_priv->prot.lla_coexist)
+		changed |= WCN36XX_HAL_BCN_LLA_COEXIST_CHANGED;
+	if (prot.llb_coexist != vif_priv->prot.llb_coexist)
+		changed |= WCN36XX_HAL_BCN_LLB_COEXIST_CHANGED;
+	if (prot.llg_coexist != vif_priv->prot.llg_coexist)
+		changed |= WCN36XX_HAL_BCN_LLG_COEXIST_CHANGED;
+	if (prot.ht20_coexist != vif_priv->prot.ht20_coexist)
+		changed |= WCN36XX_HAL_BCN_HT20_COEXIST_CHANGED;
+	if (prot.lln_non_gf_coexist != vif_priv->prot.lln_non_gf_coexist)
+		changed |= WCN36XX_HAL_BCN_NON_GF_COEXIST_CHANGED;
+
+	if (!changed)
+		goto out;
+
+	INIT_HAL_MSG(msg_body, WCN36XX_HAL_UPDATE_BEACON_REQ);
+
+	msg_body.bss_index = vif_priv->bss_index;
+	msg_body.short_preamble = prot.short_preamble;
+	msg_body.short_slot_time = prot.short_slot_time;
+	msg_body.beacon_interval = vif->bss_conf.beacon_int;
+	msg_body.lla_coexist = prot.lla_coexist;
+	msg_body.llb_coexist = prot.llb_coexist;
+	msg_body.llg_coexist = prot.llg_coexist;
+	msg_body.ht20_coexist = prot.ht20_coexist;
+	msg_body.lln_non_gf_coexist = prot.lln_non_gf_coexist;
+	msg_body.param_change_bitmap = changed;
+
+	PREPARE_HAL_BUF(wcn->hal_buf, msg_body);
+
+	wcn36xx_dbg(WCN36XX_DBG_HAL,
+		    "hal update beacon bss %d changed 0x%x preamble %d slot %d lla %d llb %d llg %d ht20 %d non_gf %d\n",
+		    msg_body.bss_index, changed, prot.short_preamble,
+		    prot.short_slot_time, prot.lla_coexist, prot.llb_coexist,
+		    prot.llg_coexist, prot.ht20_coexist,
+		    prot.lln_non_gf_coexist);
+
+	ret = wcn36xx_smd_send_and_wait(wcn, msg_body.header.len);
+	if (ret) {
+		wcn36xx_err("Sending hal_update_beacon failed\n");
+		goto out;
+	}
+	ret = wcn36xx_smd_rsp_status_check(wcn->hal_buf, wcn->hal_rsp_len);
+	if (ret) {
+		wcn36xx_err("hal_update_beacon response failed err=%d\n", ret);
+		goto out;
+	}
+
+	vif_priv->prot = prot;
 out:
 	mutex_unlock(&wcn->hal_mutex);
 	return ret;
@@ -3259,6 +3384,7 @@ int wcn36xx_smd_rsp_process(struct rpmsg_device *rpdev,
 	case WCN36XX_HAL_FINISH_SCAN_RSP:
 	case WCN36XX_HAL_DOWNLOAD_NV_RSP:
 	case WCN36XX_HAL_DELETE_BSS_RSP:
+	case WCN36XX_HAL_UPDATE_BEACON_RSP:
 	case WCN36XX_HAL_SEND_BEACON_RSP:
 	case WCN36XX_HAL_SET_LINK_ST_RSP:
 	case WCN36XX_HAL_UPDATE_PROBE_RSP_TEMPLATE_RSP:
