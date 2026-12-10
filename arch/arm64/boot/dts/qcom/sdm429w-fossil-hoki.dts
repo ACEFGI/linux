@@ -198,8 +198,14 @@
 	};
 };
 
+/*
+ * Exactly one bias-* per group: delete the one inherited from msm8937.dtsi
+ * before setting the stock value (stock spi_3_*: CS pulled up, data pins no
+ * pull, 6 mA, in both active and sleep).
+ */
 &blsp1_spi3_default {
 	cs-pins {
+		/delete-property/ bias-disable;
 		drive-strength = <6>;
 		bias-pull-up;
 	};
@@ -212,11 +218,13 @@
 
 &blsp1_spi3_sleep {
 	cs-pins {
+		/delete-property/ bias-disable;
 		drive-strength = <6>;
 		bias-pull-up;
 	};
 
 	spi-pins {
+		/delete-property/ bias-pull-down;
 		drive-strength = <6>;
 		bias-disable;
 	};
