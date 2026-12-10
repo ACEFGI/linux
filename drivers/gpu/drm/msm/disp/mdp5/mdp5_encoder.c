@@ -236,11 +236,36 @@ static int mdp5_encoder_atomic_check(struct drm_encoder *encoder,
 	if (drm_atomic_crtc_needs_modeset(crtc_state))
 		mdp5_cstate->defer_start = true;
 
+	/*
+	 * A command-mode panel keeps showing its last frame from its own
+	 * memory, so the pipeline can be powered down while nothing changes.
+	 */
+	conn_state->self_refresh_aware = mdp5_self_refresh &&
+		intf->type == INTF_DSI &&
+		intf->mode == MDP5_INTF_DSI_MODE_COMMAND;
+
 	return 0;
 }
 
+static void mdp5_encoder_atomic_disable(struct drm_encoder *encoder,
+					struct drm_atomic_state *state)
+{
+	struct drm_crtc_state *old_crtc_state = NULL;
+	struct drm_crtc *crtc;
+
+	crtc = drm_atomic_get_old_crtc_for_encoder(state, encoder);
+	if (crtc)
+		old_crtc_state = drm_atomic_get_old_crtc_state(state, crtc);
+
+	/* Self refresh entry already disabled the interface */
+	if (old_crtc_state && old_crtc_state->self_refresh_active)
+		return;
+
+	mdp5_encoder_disable(encoder);
+}
+
 static const struct drm_encoder_helper_funcs mdp5_encoder_helper_funcs = {
-	.disable = mdp5_encoder_disable,
+	.atomic_disable = mdp5_encoder_atomic_disable,
 	.enable = mdp5_encoder_enable,
 	.atomic_check = mdp5_encoder_atomic_check,
 	.late_enable = true,

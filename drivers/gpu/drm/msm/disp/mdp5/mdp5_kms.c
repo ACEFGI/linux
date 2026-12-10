@@ -196,6 +196,30 @@ static void mdp5_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
 		mdp5_smp_complete_commit(mdp5_kms->smp, &global_state->smp);
 }
 
+/*
+ * Turning a CRTC off while it is in self refresh leaves active false in both
+ * the old and the new state, so the core sees no modeset and would skip the
+ * disable hooks, leaving the panel on. Mark the change so that the full
+ * disable runs.
+ */
+static int mdp5_check_mode_changed(struct msm_kms *kms,
+				   struct drm_atomic_state *state)
+{
+	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+	struct drm_crtc *crtc;
+	int i;
+
+	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state,
+				      new_crtc_state, i) {
+		if (old_crtc_state->self_refresh_active &&
+		    !new_crtc_state->self_refresh_active &&
+		    !new_crtc_state->active)
+			new_crtc_state->active_changed = true;
+	}
+
+	return 0;
+}
+
 static void mdp5_destroy(struct mdp5_kms *mdp5_kms);
 
 static void mdp5_kms_destroy(struct msm_kms *kms)
@@ -228,6 +252,7 @@ static const struct mdp_kms_funcs kms_funcs = {
 		.prepare_commit  = mdp5_prepare_commit,
 		.wait_flush      = mdp5_wait_flush,
 		.complete_commit = mdp5_complete_commit,
+		.check_mode_changed = mdp5_check_mode_changed,
 		.destroy         = mdp5_kms_destroy,
 	},
 	.set_irqmask         = mdp5_set_irqmask,
