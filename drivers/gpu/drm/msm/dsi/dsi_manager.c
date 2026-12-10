@@ -5,6 +5,8 @@
 
 #include "drm/drm_bridge_connector.h"
 
+#include <drm/drm_atomic.h>
+
 #include "msm_kms.h"
 #include "dsi.h"
 
@@ -29,6 +31,18 @@ struct msm_dsi_manager {
 };
 
 static struct msm_dsi_manager msm_dsim_glb;
+
+/*
+ * While the CRTC is in self refresh the panel shows the last frame from its
+ * own memory. By default the DSI host and PHY stay powered across it, so the
+ * link stays in LP-11 and the panel sees no change. With this set they are
+ * powered off as on a full disable, which lets MDSS power-collapse, at the
+ * cost of a host and PLL power-up on every exit.
+ */
+static bool dsi_self_refresh_power_off;
+MODULE_PARM_DESC(dsi_self_refresh_power_off,
+		 "Power off the DSI host and PHY while the CRTC is in self refresh (default: keep them on)");
+module_param(dsi_self_refresh_power_off, bool, 0444);
 
 #define IS_BONDED_DSI()		(msm_dsim_glb.is_bonded_dsi)
 #define IS_SYNC_NEEDED()	(msm_dsim_glb.is_sync_needed)
@@ -444,10 +458,82 @@ static int dsi_mgr_bridge_attach(struct drm_bridge *bridge,
 				 bridge, flags);
 }
 
+/* The commit takes the bridge's CRTC out of self refresh */
+static bool dsi_mgr_bridge_leaves_self_refresh(struct drm_bridge *bridge,
+					       struct drm_atomic_state *state)
+{
+	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+	struct drm_crtc *crtc;
+
+	crtc = drm_atomic_get_old_crtc_for_encoder(state, bridge->encoder);
+	if (!crtc)
+		return false;
+
+	old_crtc_state = drm_atomic_get_old_crtc_state(state, crtc);
+	new_crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+
+	return old_crtc_state && old_crtc_state->self_refresh_active &&
+	       !(new_crtc_state && new_crtc_state->self_refresh_active);
+}
+
+/* The commit puts the bridge's CRTC into self refresh */
+static bool dsi_mgr_bridge_enters_self_refresh(struct drm_bridge *bridge,
+					       struct drm_atomic_state *state)
+{
+	struct drm_crtc_state *new_crtc_state;
+	struct drm_crtc *crtc;
+
+	crtc = drm_atomic_get_old_crtc_for_encoder(state, bridge->encoder);
+	if (!crtc)
+		return false;
+
+	new_crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+
+	return new_crtc_state && new_crtc_state->self_refresh_active;
+}
+
+static void dsi_mgr_bridge_atomic_pre_enable(struct drm_bridge *bridge,
+					     struct drm_atomic_state *state)
+{
+	/* Leaving self refresh: the host stayed on unless powered off */
+	if (!dsi_self_refresh_power_off &&
+	    dsi_mgr_bridge_leaves_self_refresh(bridge, state))
+		return;
+
+	dsi_mgr_bridge_pre_enable(bridge);
+}
+
+static void dsi_mgr_bridge_atomic_disable(struct drm_bridge *bridge,
+					  struct drm_atomic_state *state)
+{
+	/*
+	 * Turning off from self refresh with the host powered down: power it
+	 * up again, so that the panel can send its off commands from
+	 * unprepare and post_disable finds the host in the state it expects.
+	 * The panel bridge's disable runs before this one, with the host
+	 * still off.
+	 */
+	if (dsi_self_refresh_power_off &&
+	    dsi_mgr_bridge_leaves_self_refresh(bridge, state))
+		dsi_mgr_bridge_pre_enable(bridge);
+}
+
+static void dsi_mgr_bridge_atomic_post_disable(struct drm_bridge *bridge,
+					       struct drm_atomic_state *state)
+{
+	/* Entering self refresh: keep the host on unless asked otherwise */
+	if (!dsi_self_refresh_power_off &&
+	    dsi_mgr_bridge_enters_self_refresh(bridge, state))
+		return;
+
+	dsi_mgr_bridge_post_disable(bridge);
+}
+
 static const struct drm_bridge_funcs dsi_mgr_bridge_funcs = {
 	.attach = dsi_mgr_bridge_attach,
-	.pre_enable = dsi_mgr_bridge_pre_enable,
-	.post_disable = dsi_mgr_bridge_post_disable,
+	.atomic_pre_enable = dsi_mgr_bridge_atomic_pre_enable,
+	.atomic_disable = dsi_mgr_bridge_atomic_disable,
+	.atomic_post_disable = dsi_mgr_bridge_atomic_post_disable,
 	.mode_set = dsi_mgr_bridge_mode_set,
 	.mode_valid = dsi_mgr_bridge_mode_valid,
 };
