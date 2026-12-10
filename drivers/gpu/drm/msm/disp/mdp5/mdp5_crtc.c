@@ -23,6 +23,17 @@
 #define CURSOR_WIDTH	64
 #define CURSOR_HEIGHT	64
 
+/*
+ * Lowest rate, in Hz, at which a command-mode panel may send TE. Some
+ * panels lower their own refresh rate (and with it TE) in an idle or
+ * low-power mode while the display mode keeps its nominal vrefresh.
+ * 0 means TE always follows the mode's vrefresh.
+ */
+unsigned int mdp5_cmd_min_refresh;
+MODULE_PARM_DESC(mdp5_cmd_min_refresh,
+		 "Lowest TE rate (Hz) of a command-mode panel; 0 = mode vrefresh (default). Applies at the next modeset.");
+module_param(mdp5_cmd_min_refresh, uint, 0644);
+
 struct mdp5_crtc {
 	struct drm_crtc base;
 	int id;
