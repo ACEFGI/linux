@@ -287,6 +287,17 @@
 		vddch0-supply = <&bt_3p3>;
 		enable-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
 		max-speed = <3200000>;
+		/*
+		 * The controller reports the NVM default BD address, so btqca
+		 * sets HCI_QUIRK_USE_BDADDR_PROPERTY and hci0 stays UNCONFIGURED
+		 * until it gets an address. The factory address is in
+		 * persist/btmac.ini; stock LK passes it as androidboot.btmacaddr.
+		 * This all-zero placeholder (ignored by the kernel) is for the
+		 * installer to fill per device with fdtput (byte-reversed,
+		 * little-endian, as the binding says). Without it, set the
+		 * address at runtime: btmgmt --index 0 public-addr <persist addr>.
+		 */
+		local-bd-address = [00 00 00 00 00 00];
 
 		pinctrl-0 = <&bt_1p3_en_default>;
 		pinctrl-names = "default";
