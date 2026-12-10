@@ -17,12 +17,43 @@ static struct mdp5_kms *get_kms(struct drm_encoder *encoder)
 }
 
 #define VSYNC_CLK_RATE 19200000
+
+/* Largest internal counter height, the value the downstream driver uses */
+#define SYNC_CONFIG_HEIGHT_MAX 0xfff0
+
+/*
+ * Height of the tear check's internal line counter. When it runs out
+ * without a TE from the panel, the tear check generates its own vsync and
+ * a pending frame starts off TE. By default it lasts two frames of the
+ * mode. With mdp5_cmd_min_refresh set, it lasts at least one period of the
+ * slowest TE the panel may send, so that a panel running its TE below
+ * the mode's vrefresh still has every frame synchronised to TE.
+ */
+static u32 pingpong_tearcheck_height(struct drm_device *dev,
+				     const struct drm_display_mode *mode,
+				     u32 total_lines)
+{
+	unsigned int min_refresh = READ_ONCE(mdp5_cmd_min_refresh);
+	u32 height = 2 * mode->vtotal;
+
+	if (min_refresh)
+		height = max(height, DIV_ROUND_UP(total_lines, min_refresh));
+
+	if (height > SYNC_CONFIG_HEIGHT_MAX) {
+		drm_warn_once(dev, "tear check height %u clamped to %u (min refresh %u Hz)\n",
+			      height, SYNC_CONFIG_HEIGHT_MAX, min_refresh);
+		height = SYNC_CONFIG_HEIGHT_MAX;
+	}
+
+	return height;
+}
+
 static int pingpong_tearcheck_setup(struct drm_encoder *encoder,
 				    struct drm_display_mode *mode)
 {
 	struct mdp5_kms *mdp5_kms = get_kms(encoder);
 	struct device *dev = encoder->dev->dev;
-	u32 total_lines, vclks_line, cfg;
+	u32 total_lines, vclks_line, cfg, height;
 	long vsync_clk_speed;
 	struct mdp5_hw_mixer *mixer = mdp5_crtc_get_mixer(encoder->crtc);
 	int pp_id = mixer->pp;
@@ -52,15 +83,16 @@ static int pingpong_tearcheck_setup(struct drm_encoder *encoder,
 	cfg |= MDP5_PP_SYNC_CONFIG_VSYNC_COUNT(vclks_line);
 
 	/*
-	 * Tearcheck emits a blanking signal every vclks_line * vtotal * 2 ticks on
-	 * the vsync_clk equating to roughly half the desired panel refresh rate.
+	 * Tearcheck emits a blanking signal every vclks_line * height ticks on
+	 * the vsync_clk when no TE arrives. With the default height of
+	 * 2 * vtotal that is roughly half the desired panel refresh rate.
 	 * This is only necessary as stability fallback if interrupts from the
-	 * panel arrive too late or not at all, but is currently used by default
-	 * because these panel interrupts are not wired up yet.
+	 * panel arrive too late or not at all.
 	 */
+	height = pingpong_tearcheck_height(encoder->dev, mode, total_lines);
+
 	mdp5_write(mdp5_kms, REG_MDP5_PP_SYNC_CONFIG_VSYNC(pp_id), cfg);
-	mdp5_write(mdp5_kms,
-		REG_MDP5_PP_SYNC_CONFIG_HEIGHT(pp_id), (2 * mode->vtotal));
+	mdp5_write(mdp5_kms, REG_MDP5_PP_SYNC_CONFIG_HEIGHT(pp_id), height);
 
 	mdp5_write(mdp5_kms,
 		REG_MDP5_PP_VSYNC_INIT_VAL(pp_id), mode->vdisplay);
