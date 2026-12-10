@@ -1224,6 +1224,21 @@ static void mdp5_crtc_pp_done_irq(struct mdp_irq *irq, uint32_t irqstatus)
 	complete_all(&mdp5_crtc->pp_completion);
 }
 
+/*
+ * A command-mode frame starts on the next TE and then takes up to one frame
+ * to transfer, so allow two periods of the slowest TE, and never less than
+ * the 50 ms used when TE follows the mode's vrefresh.
+ */
+static unsigned int mdp5_crtc_pp_done_timeout_ms(void)
+{
+	unsigned int min_refresh = READ_ONCE(mdp5_cmd_min_refresh);
+
+	if (!min_refresh)
+		return 50;
+
+	return max(50U, DIV_ROUND_UP(2 * MSEC_PER_SEC, min_refresh));
+}
+
 static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 {
 	struct drm_device *dev = crtc->dev;
@@ -1232,7 +1247,7 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 	int ret;
 
 	ret = wait_for_completion_timeout(&mdp5_crtc->pp_completion,
-						msecs_to_jiffies(50));
+			msecs_to_jiffies(mdp5_crtc_pp_done_timeout_ms()));
 	if (ret == 0)
 		dev_warn_ratelimited(dev->dev, "pp done time out, lm=%d\n",
 				     mdp5_cstate->pipeline.mixer->lm);
