@@ -4258,7 +4258,7 @@ struct wcn36xx_hal_del_ba_ind_msg {
 
 	/* TO SUPPORT BT-AMP */
 	u8 bssid[ETH_ALEN];
-};
+} __packed;
 
 /* PNO Messages */
 
