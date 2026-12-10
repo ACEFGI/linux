@@ -6,9 +6,74 @@
 
 #include "sdm429.dtsi"
 
+/delete-node/ &gpu_opp_table;
+
 &adsp {
 	power-domains = <&rpmpd SDM429W_VDDCX>;
 	power-domain-names = "cx";
+};
+
+/*
+ * DDR floor per CPU frequency, from the downstream cpu0-computemon
+ * core-dev-table (MB/s values rounded to their BIMC level: 211.2, 384,
+ * 662.4 and 747 MHz). The table has no 1804.8 and 1958.4 MHz entries;
+ * they take the 2016 MHz level.
+ */
+&cpu_opp_table_c1 {
+	opp-960000000 {
+		opp-peak-kBps = <1689600>;
+	};
+
+	opp-1305600000 {
+		opp-peak-kBps = <3072000>;
+	};
+
+	opp-1497600000 {
+		opp-peak-kBps = <5299200>;
+	};
+
+	opp-1708800000 {
+		opp-peak-kBps = <5299200>;
+	};
+
+	opp-1804800000 {
+		opp-peak-kBps = <5976000>;
+	};
+
+	opp-1958400000 {
+		opp-peak-kBps = <5976000>;
+	};
+
+	opp-2016000000 {
+		opp-peak-kBps = <5976000>;
+	};
+};
+
+&gpu {
+	/*
+	 * Adreno 504 power levels and bus votes of the downstream kernel:
+	 * 320 MHz votes 1689600 kBps (BIMC 211.2 MHz) peak on OXILI -> EBI,
+	 * 19.2 MHz votes nothing, and the average vote is 0 at both. The
+	 * 19.2 MHz OPP must keep its opp-peak-kBps: the OPP core reads only
+	 * the first OPP to decide whether the table has bandwidth at all.
+	 */
+	gpu_opp_table: opp-table {
+		compatible = "operating-points-v2";
+
+		opp-19200000 {
+			opp-hz = /bits/ 64 <19200000>;
+			opp-supported-hw = <0xff>;
+			required-opps = <&rpmpd_opp_min_svs>;
+			opp-peak-kBps = <0>;
+		};
+
+		opp-320000000 {
+			opp-hz = /bits/ 64 <320000000>;
+			opp-supported-hw = <0xff>;
+			required-opps = <&rpmpd_opp_svs>;
+			opp-peak-kBps = <1689600>;
+		};
+	};
 };
 
 &modem {
