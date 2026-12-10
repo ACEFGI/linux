@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2018, 2020-2021, The Linux Foundation. All rights reserved.
+ *
+ * Based on the downstream MDSS 12nm DSI PHY and PLL code: mdss_dsi_phy_12nm.c,
+ * mdss-dsi-pll-12nm-util.c and mdss-dsi-pll-12nm.h (GPL-2.0-only).
+ */
 
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
