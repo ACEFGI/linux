@@ -836,8 +836,11 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 	 * to make sure no pp_done irq missed.
 	 * This is safe because no pp_done will happen before SW trigger
 	 * in command mode.
+	 * An inactive CRTC sends no frame and gets no pp_done, so leave the
+	 * completion as it is and let mdp5_crtc_wait_for_pp_done() return
+	 * at once.
 	 */
-	if (mdp5_cstate->cmd_mode)
+	if (mdp5_cstate->cmd_mode && crtc->state->active)
 		request_pp_done_pending(crtc);
 
 	mdp5_crtc->flushed_mask = crtc_flush_all(crtc);
