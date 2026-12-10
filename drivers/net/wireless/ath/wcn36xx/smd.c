@@ -2918,6 +2918,69 @@ static int wcn36xx_smd_delete_sta_context_ind(struct wcn36xx *wcn,
 	return -ENOENT;
 }
 
+/*
+ * The firmware has ended a block ack session on its own. mac80211 still
+ * holds the session, so have it send DELBA and tear down its side; its
+ * RX_STOP or TX_STOP callback then deletes the firmware's.
+ */
+static int wcn36xx_smd_del_ba_ind(struct wcn36xx *wcn, void *buf, size_t len)
+{
+	struct wcn36xx_hal_del_ba_ind_msg *ind = buf;
+	struct wcn36xx_vif *vif_priv;
+	struct ieee80211_vif *vif;
+	struct ieee80211_sta *sta;
+	bool found = false;
+
+	if (len < offsetofend(struct wcn36xx_hal_del_ba_ind_msg, reason_code)) {
+		wcn36xx_warn("Corrupted delete BA indication\n");
+		return -EIO;
+	}
+
+	wcn36xx_dbg(WCN36XX_DBG_HAL,
+		    "delete BA indication %pM tid %d direction %d reason %u\n",
+		    ind->peer_addr, ind->ba_tid, ind->direction,
+		    ind->reason_code);
+
+	if (ind->ba_tid >= IEEE80211_NUM_TIDS)
+		return -EINVAL;
+
+	list_for_each_entry(vif_priv, &wcn->vif_list, list) {
+		vif = wcn36xx_priv_to_vif(vif_priv);
+
+		rcu_read_lock();
+		sta = ieee80211_find_sta(vif, ind->peer_addr);
+		if (sta) {
+			found = true;
+			if (ind->direction)
+				ieee80211_stop_tx_ba_session(sta, ind->ba_tid);
+			else
+				ieee80211_stop_rx_ba_session(vif,
+							     BIT(ind->ba_tid),
+							     ind->peer_addr);
+		}
+		rcu_read_unlock();
+
+		if (found)
+			return 0;
+	}
+
+	wcn36xx_warn("STA with addr %pM not found\n", ind->peer_addr);
+	return -ENOENT;
+}
+
+static void wcn36xx_smd_coex_ind(struct wcn36xx *wcn, void *buf, size_t len)
+{
+	struct coex_ind_msg *ind = buf;
+
+	if (len < sizeof(*ind)) {
+		wcn36xx_warn("Corrupted coex indication\n");
+		return;
+	}
+
+	wcn36xx_dbg(WCN36XX_DBG_HAL, "coex indication type %u data %u\n",
+		    ind->type, ind->data[0]);
+}
+
 static int wcn36xx_smd_print_reg_info_ind(struct wcn36xx *wcn,
 					  void *buf,
 					  size_t len)
@@ -3446,7 +3509,8 @@ int wcn36xx_smd_rsp_process(struct rpmsg_device *rpdev,
 		list_add_tail(&msg_ind->list, &wcn->hal_ind_queue);
 		queue_work(wcn->hal_ind_wq, &wcn->hal_ind_work);
 		spin_unlock(&wcn->hal_ind_lock);
-		wcn36xx_dbg(WCN36XX_DBG_HAL, "indication arrived\n");
+		wcn36xx_dbg(WCN36XX_DBG_HAL, "indication %d arrived\n",
+			    msg_header->msg_type);
 		break;
 	default:
 		wcn36xx_err("SMD_EVENT (%d) not supported\n",
@@ -3483,7 +3547,13 @@ static void wcn36xx_ind_smd_work(struct work_struct *work)
 
 		switch (msg_header->msg_type) {
 		case WCN36XX_HAL_COEX_IND:
+			wcn36xx_smd_coex_ind(wcn, hal_ind_msg->msg,
+					     hal_ind_msg->msg_len);
+			break;
 		case WCN36XX_HAL_DEL_BA_IND:
+			wcn36xx_smd_del_ba_ind(wcn, hal_ind_msg->msg,
+					       hal_ind_msg->msg_len);
+			break;
 		case WCN36XX_HAL_AVOID_FREQ_RANGE_IND:
 			break;
 		case WCN36XX_HAL_OTA_TX_COMPL_IND:
