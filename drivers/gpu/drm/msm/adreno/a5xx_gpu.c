@@ -129,6 +129,7 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a5xx_gpu *a5xx_gpu = to_a5xx_gpu(adreno_gpu);
 	struct msm_ringbuffer *ring = submit->ring;
+	bool preempt = gpu->nr_rings > 1;
 	unsigned int i, ibs = 0;
 
 	adreno_check_and_reenable_stall(adreno_gpu);
@@ -139,33 +140,35 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 		return;
 	}
 
-	OUT_PKT7(ring, CP_PREEMPT_ENABLE_GLOBAL, 1);
-	OUT_RING(ring, 0x02);
+	if (preempt) {
+		OUT_PKT7(ring, CP_PREEMPT_ENABLE_GLOBAL, 1);
+		OUT_RING(ring, 0x02);
 
-	/* Turn off protected mode to write to special registers */
-	OUT_PKT7(ring, CP_SET_PROTECTED_MODE, 1);
-	OUT_RING(ring, 0);
+		/* Turn off protected mode to write to special registers */
+		OUT_PKT7(ring, CP_SET_PROTECTED_MODE, 1);
+		OUT_RING(ring, 0);
 
-	/* Set the save preemption record for the ring/command */
-	OUT_PKT4(ring, REG_A5XX_CP_CONTEXT_SWITCH_SAVE_ADDR_LO, 2);
-	OUT_RING(ring, lower_32_bits(a5xx_gpu->preempt_iova[submit->ring->id]));
-	OUT_RING(ring, upper_32_bits(a5xx_gpu->preempt_iova[submit->ring->id]));
+		/* Set the save preemption record for the ring/command */
+		OUT_PKT4(ring, REG_A5XX_CP_CONTEXT_SWITCH_SAVE_ADDR_LO, 2);
+		OUT_RING(ring, lower_32_bits(a5xx_gpu->preempt_iova[submit->ring->id]));
+		OUT_RING(ring, upper_32_bits(a5xx_gpu->preempt_iova[submit->ring->id]));
 
-	/* Turn back on protected mode */
-	OUT_PKT7(ring, CP_SET_PROTECTED_MODE, 1);
-	OUT_RING(ring, 1);
+		/* Turn back on protected mode */
+		OUT_PKT7(ring, CP_SET_PROTECTED_MODE, 1);
+		OUT_RING(ring, 1);
 
-	/*
-	 * Disable local preemption by default because it requires
-	 * user-space to be aware of it and provide additional handling
-	 * to restore rendering state or do various flushes on switch.
-	 */
-	OUT_PKT7(ring, CP_PREEMPT_ENABLE_LOCAL, 1);
-	OUT_RING(ring, 0x0);
+		/*
+		 * Disable local preemption by default because it requires
+		 * user-space to be aware of it and provide additional handling
+		 * to restore rendering state or do various flushes on switch.
+		 */
+		OUT_PKT7(ring, CP_PREEMPT_ENABLE_LOCAL, 1);
+		OUT_RING(ring, 0x0);
 
-	/* Allow CP_CONTEXT_SWITCH_YIELD packets in the IB2 */
-	OUT_PKT7(ring, CP_YIELD_ENABLE, 1);
-	OUT_RING(ring, 0x02);
+		/* Allow CP_CONTEXT_SWITCH_YIELD packets in the IB2 */
+		OUT_PKT7(ring, CP_YIELD_ENABLE, 1);
+		OUT_RING(ring, 0x02);
+	}
 
 	/* Submit the commands */
 	for (i = 0; i < submit->nr_cmds; i++) {
@@ -196,21 +199,23 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 			update_shadow_rptr(gpu, ring);
 	}
 
-	/*
-	 * Write the render mode to NULL (0) to indicate to the CP that the IBs
-	 * are done rendering - otherwise a lucky preemption would start
-	 * replaying from the last checkpoint
-	 */
-	OUT_PKT7(ring, CP_SET_RENDER_MODE, 5);
-	OUT_RING(ring, 0);
-	OUT_RING(ring, 0);
-	OUT_RING(ring, 0);
-	OUT_RING(ring, 0);
-	OUT_RING(ring, 0);
+	if (preempt) {
+		/*
+		 * Write the render mode to NULL (0) to indicate to the CP that
+		 * the IBs are done rendering - otherwise a lucky preemption
+		 * would start replaying from the last checkpoint
+		 */
+		OUT_PKT7(ring, CP_SET_RENDER_MODE, 5);
+		OUT_RING(ring, 0);
+		OUT_RING(ring, 0);
+		OUT_RING(ring, 0);
+		OUT_RING(ring, 0);
+		OUT_RING(ring, 0);
 
-	/* Turn off IB level preemptions */
-	OUT_PKT7(ring, CP_YIELD_ENABLE, 1);
-	OUT_RING(ring, 0x01);
+		/* Turn off IB level preemptions */
+		OUT_PKT7(ring, CP_YIELD_ENABLE, 1);
+		OUT_RING(ring, 0x01);
+	}
 
 	/* Write the fence to the scratch register */
 	OUT_PKT4(ring, REG_A5XX_CP_SCRATCH_REG(2), 1);
@@ -228,7 +233,17 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	OUT_RING(ring, upper_32_bits(rbmemptr(ring, fence)));
 	OUT_RING(ring, submit->seqno);
 
-	/* Yield the floor on command completion */
+	if (!preempt) {
+		a5xx_flush(gpu, ring, true);
+		return;
+	}
+
+	/*
+	 * Yield the floor on command completion. The CP also writes the
+	 * RPTR to CP_RB_RPTR_ADDR here, which is only programmed when the
+	 * RPTR shadow exists: keep the yield off single-ring GPUs, or every
+	 * submit writes to iova 0.
+	 */
 	OUT_PKT7(ring, CP_CONTEXT_SWITCH_YIELD, 4);
 	/*
 	 * If dword[2:1] are non zero, they specify an address for the CP to
