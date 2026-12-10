@@ -15,6 +15,7 @@
 #include <drm/drm_fourcc.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_probe_helper.h>
+#include <drm/drm_self_refresh_helper.h>
 #include <drm/drm_vblank.h>
 
 #include "mdp5_kms.h"
@@ -33,6 +34,15 @@ unsigned int mdp5_cmd_min_refresh;
 MODULE_PARM_DESC(mdp5_cmd_min_refresh,
 		 "Lowest TE rate (Hz) of a command-mode panel; 0 = mode vrefresh (default). Applies at the next modeset.");
 module_param(mdp5_cmd_min_refresh, uint, 0644);
+
+/*
+ * Let the DRM self refresh helpers power MDP5 down after an idle period on
+ * outputs whose panel keeps its own image (DSI command mode).
+ */
+bool mdp5_self_refresh;
+MODULE_PARM_DESC(mdp5_self_refresh,
+		 "Power down MDP5 when a DSI command-mode output is idle (DRM self refresh, default: off)");
+module_param(mdp5_self_refresh, bool, 0444);
 
 struct mdp5_crtc {
 	struct drm_crtc base;
@@ -61,6 +71,12 @@ struct mdp5_crtc {
 	struct mdp_irq pp_done;
 
 	struct completion pp_completion;
+
+	/*
+	 * In self refresh: MDP5 is powered down while DRM vblank handling
+	 * stays on, so vblank queries must not read the hardware.
+	 */
+	bool self_refresh;
 
 	bool lm_cursor_enabled;
 
@@ -189,6 +205,11 @@ static void mdp5_crtc_flip_cleanup(struct drm_device *dev, void *ptr)
 	struct mdp5_crtc *mdp5_crtc = ptr;
 
 	drm_flip_work_cleanup(&mdp5_crtc->unref_cursor_work);
+}
+
+static void mdp5_crtc_self_refresh_cleanup(struct drm_device *dev, void *ptr)
+{
+	drm_self_refresh_helper_cleanup(ptr);
 }
 
 static inline u32 mdp5_lm_use_fg_alpha_mask(enum mdp_mixer_stage_id stage)
@@ -440,6 +461,9 @@ static bool mdp5_crtc_get_scanout_position(struct drm_crtc *crtc,
 	struct drm_encoder *encoder;
 	int line, vsw, vbp, vactive_start, vactive_end, vfp_end;
 
+	/* Powered down: the core falls back to the current time */
+	if (READ_ONCE(to_mdp5_crtc(crtc)->self_refresh))
+		return false;
 
 	encoder = get_encoder_from_crtc(crtc);
 	if (!encoder) {
@@ -488,6 +512,13 @@ static u32 mdp5_crtc_get_vblank_counter(struct drm_crtc *crtc)
 {
 	struct drm_encoder *encoder;
 
+	/*
+	 * Only command mode enters self refresh, and command mode counts
+	 * vblanks by timestamp (max_vblank_count is 0), so the value is unused.
+	 */
+	if (READ_ONCE(to_mdp5_crtc(crtc)->self_refresh))
+		return 0;
+
 	encoder = get_encoder_from_crtc(crtc);
 	if (!encoder)
 		return 0;
@@ -495,28 +526,11 @@ static u32 mdp5_crtc_get_vblank_counter(struct drm_crtc *crtc)
 	return mdp5_encoder_get_framecount(encoder);
 }
 
-static void mdp5_crtc_atomic_disable(struct drm_crtc *crtc,
-				     struct drm_atomic_state *state)
+static void mdp5_crtc_send_disable_event(struct drm_crtc *crtc)
 {
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
-	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	struct mdp5_kms *mdp5_kms = get_kms(crtc);
-	struct device *dev = &mdp5_kms->pdev->dev;
 	unsigned long flags;
-
-	DBG("%s", crtc->name);
-
-	if (WARN_ON(!mdp5_crtc->enabled))
-		return;
-
-	/* Disable/save vblank irq handling before power is disabled */
-	drm_crtc_vblank_off(crtc);
-
-	if (mdp5_cstate->cmd_mode)
-		mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->pp_done);
-
-	mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->err);
-	pm_runtime_put_sync(dev);
 
 	if (crtc->state->event && !crtc->state->active) {
 		WARN_ON(mdp5_crtc->event);
@@ -525,6 +539,52 @@ static void mdp5_crtc_atomic_disable(struct drm_crtc *crtc,
 		crtc->state->event = NULL;
 		spin_unlock_irqrestore(&mdp5_kms->dev->event_lock, flags);
 	}
+}
+
+static void mdp5_crtc_atomic_disable(struct drm_crtc *crtc,
+				     struct drm_atomic_state *state)
+{
+	struct drm_crtc_state *old_crtc_state =
+		drm_atomic_get_old_crtc_state(state, crtc);
+	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
+	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
+	struct device *dev = &mdp5_kms->pdev->dev;
+
+	DBG("%s", crtc->name);
+
+	/*
+	 * Turning off from self refresh: the hardware went down on entry and
+	 * only vblank handling is left to stop.
+	 */
+	if (old_crtc_state->self_refresh_active) {
+		drm_crtc_vblank_off(crtc);
+		WRITE_ONCE(mdp5_crtc->self_refresh, false);
+		mdp5_crtc_send_disable_event(crtc);
+		return;
+	}
+
+	if (WARN_ON(!mdp5_crtc->enabled))
+		return;
+
+	if (crtc->state->self_refresh_active) {
+		/*
+		 * The DRM core expects vblank to stay enabled in self refresh.
+		 * Keep it on, and keep its queries off the hardware.
+		 */
+		WRITE_ONCE(mdp5_crtc->self_refresh, true);
+	} else {
+		/* Disable/save vblank irq handling before power is disabled */
+		drm_crtc_vblank_off(crtc);
+	}
+
+	if (mdp5_cstate->cmd_mode)
+		mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->pp_done);
+
+	mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->err);
+	pm_runtime_put_sync(dev);
+
+	mdp5_crtc_send_disable_event(crtc);
 
 	mdp5_crtc->enabled = false;
 }
@@ -544,6 +604,8 @@ static void mdp5_crtc_vblank_on(struct drm_crtc *crtc)
 static void mdp5_crtc_atomic_enable(struct drm_crtc *crtc,
 				    struct drm_atomic_state *state)
 {
+	struct drm_crtc_state *old_crtc_state =
+		drm_atomic_get_old_crtc_state(state, crtc);
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	struct mdp5_kms *mdp5_kms = get_kms(crtc);
@@ -576,8 +638,14 @@ static void mdp5_crtc_atomic_enable(struct drm_crtc *crtc,
 		}
 	}
 
-	/* Restore vblank irq handling after power is enabled */
-	mdp5_crtc_vblank_on(crtc);
+	if (old_crtc_state->self_refresh_active) {
+		/* vblank stayed on through self refresh; the hardware is back */
+		WRITE_ONCE(mdp5_crtc->self_refresh, false);
+		drm_crtc_vblank_on(crtc);
+	} else {
+		/* Restore vblank irq handling after power is enabled */
+		mdp5_crtc_vblank_on(crtc);
+	}
 
 	mdp5_crtc_mode_set_nofb(crtc);
 
@@ -1383,6 +1451,18 @@ struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
 		return ERR_PTR(ret);
 
 	drm_crtc_helper_add(crtc, &mdp5_crtc_helper_funcs);
+
+	if (mdp5_self_refresh) {
+		ret = drm_self_refresh_helper_init(crtc);
+		if (ret)
+			return ERR_PTR(ret);
+
+		ret = drmm_add_action_or_reset(dev,
+					       mdp5_crtc_self_refresh_cleanup,
+					       crtc);
+		if (ret)
+			return ERR_PTR(ret);
+	}
 
 	return crtc;
 }
