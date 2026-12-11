@@ -1578,6 +1578,18 @@ static const struct msm_pingroup msm8917_groups[] = {
 	SDC_PINGROUP(qdsd_data3, 0x19c000, 28, 25),
 };
 
+static const struct msm_gpio_wakeirq_map msm8917_mpm_map[] = {
+	{ 38, 3 }, { 1, 4 }, { 5, 5 }, { 9, 6 }, { 37, 8 }, { 36, 9 },
+	{ 13, 10 }, { 35, 11 }, { 17, 12 }, { 21, 13 }, { 54, 14 }, { 34, 15 },
+	{ 31, 16 }, { 58, 17 }, { 28, 18 }, { 42, 19 }, { 25, 20 }, { 12, 21 },
+	{ 43, 22 }, { 44, 23 }, { 45, 24 }, { 46, 25 }, { 48, 26 }, { 65, 27 },
+	{ 93, 28 }, { 97, 29 }, { 63, 30 }, { 70, 31 }, { 71, 32 }, { 72, 33 },
+	{ 81, 34 }, { 126, 35 }, { 90, 36 }, { 128, 37 }, { 91, 38 },
+	{ 41, 39 }, { 127, 40 }, { 86, 41 }, { 67, 50 }, { 73, 51 }, { 74, 52 },
+	{ 62, 53 }, { 124, 54 }, { 61, 55 }, { 130, 56 }, { 59, 57 },
+	{ 50, 59 },
+};
+
 static const struct msm_pinctrl_soc_data msm8917_pinctrl = {
 	.pins = msm8917_pins,
 	.npins = ARRAY_SIZE(msm8917_pins),
@@ -1586,6 +1598,8 @@ static const struct msm_pinctrl_soc_data msm8917_pinctrl = {
 	.groups = msm8917_groups,
 	.ngroups = ARRAY_SIZE(msm8917_groups),
 	.ngpios = 134,
+	.wakeirq_map = msm8917_mpm_map,
+	.nwakeirq_map = ARRAY_SIZE(msm8917_mpm_map),
 };
 
 static int msm8917_pinctrl_probe(struct platform_device *pdev)
