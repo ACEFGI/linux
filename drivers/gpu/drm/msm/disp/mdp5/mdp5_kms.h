@@ -56,6 +56,11 @@ struct mdp5_kms {
 	struct clk *tbu_rt_clk;
 	struct clk *vsync_clk;
 
+	/* mdp0-mem, mdp1-mem, rotator-mem; NULL when not described */
+	struct icc_path *paths[3];
+	/* peak vote on each path while powered, and after the commit in flight */
+	u32 bw_peak, bw_next;
+
 	/*
 	 * lock to protect access to global resources: ie., following register:
 	 *	- REG_MDP5_DISP_INTF_SEL

@@ -12,12 +12,16 @@
 #include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
+#include <drm/drm_framebuffer.h>
 #include <drm/drm_vblank.h>
 
 #include "msm_drv.h"
 #include "msm_gem.h"
 #include "msm_mmu.h"
 #include "mdp5_kms.h"
+
+static void mdp5_set_bandwidth(struct mdp5_kms *mdp5_kms, u32 peak);
+static u32 mdp5_calc_bandwidth(struct mdp5_kms *mdp5_kms);
 
 static int mdp5_hw_init(struct msm_kms *kms)
 {
@@ -169,6 +173,16 @@ static void mdp5_prepare_commit(struct msm_kms *kms, struct drm_atomic_state *st
 
 	if (mdp5_kms->smp)
 		mdp5_smp_prepare_commit(mdp5_kms->smp, &global_state->smp);
+
+	/*
+	 * Raise the vote before the new planes are fetched; lower it only in
+	 * mdp5_complete_commit(), once the old ones are no longer fetched.
+	 */
+	mdp5_kms->bw_next = mdp5_calc_bandwidth(mdp5_kms);
+	if (mdp5_kms->bw_next > mdp5_kms->bw_peak) {
+		mdp5_kms->bw_peak = mdp5_kms->bw_next;
+		mdp5_set_bandwidth(mdp5_kms, mdp5_kms->bw_peak);
+	}
 }
 
 static void mdp5_flush_commit(struct msm_kms *kms, unsigned crtc_mask)
@@ -194,6 +208,11 @@ static void mdp5_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
 
 	if (mdp5_kms->smp)
 		mdp5_smp_complete_commit(mdp5_kms->smp, &global_state->smp);
+
+	if (mdp5_kms->bw_next != mdp5_kms->bw_peak) {
+		mdp5_kms->bw_peak = mdp5_kms->bw_next;
+		mdp5_set_bandwidth(mdp5_kms, mdp5_kms->bw_peak);
+	}
 }
 
 /*
@@ -258,6 +277,57 @@ static const struct mdp_kms_funcs kms_funcs = {
 	.set_irqmask         = mdp5_set_irqmask,
 };
 
+
+/*
+ * Memory paths: the MDP needs bandwidth only while it fetches, so the vote is
+ * held while the MDP is powered (mdp5_enable() to mdp5_disable()) and sized
+ * from the planes being scanned out. A command-mode panel refreshes itself
+ * from its own memory, which lets the vote drop between updates.
+ */
+static void mdp5_set_bandwidth(struct mdp5_kms *mdp5_kms, u32 peak)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(mdp5_kms->paths); i++)
+		icc_set_bw(mdp5_kms->paths[i], 0, peak);
+}
+
+/*
+ * Peak fetch bandwidth of the current plane states, in icc units (kBps):
+ * source size x bytes per pixel x refresh rate for every visible plane of
+ * every active CRTC, doubled for the burstiness of the fetch (downstream
+ * derives its instantaneous vote from the average with similar factors).
+ */
+static u32 mdp5_calc_bandwidth(struct mdp5_kms *mdp5_kms)
+{
+	struct drm_device *dev = mdp5_kms->dev;
+	struct drm_crtc *crtc;
+	struct drm_plane *plane;
+	u64 bw = 0;
+
+	drm_for_each_crtc(crtc, dev) {
+		struct drm_crtc_state *cstate = crtc->state;
+		int vrefresh;
+
+		if (!cstate || !cstate->active)
+			continue;
+
+		vrefresh = drm_mode_vrefresh(&cstate->adjusted_mode);
+
+		drm_atomic_crtc_for_each_plane(plane, crtc) {
+			struct drm_plane_state *pstate = plane->state;
+
+			if (!pstate || !pstate->fb || !pstate->visible)
+				continue;
+
+			bw += (u64)(pstate->src_w >> 16) * (pstate->src_h >> 16) *
+			      pstate->fb->format->cpp[0] * vrefresh;
+		}
+	}
+
+	return Bps_to_icc(min_t(u64, 2 * bw, U32_MAX));
+}
+
 static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 {
 	DBG("");
@@ -272,6 +342,8 @@ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 	clk_disable_unprepare(mdp5_kms->core_clk);
 	clk_disable_unprepare(mdp5_kms->lut_clk);
 
+	mdp5_set_bandwidth(mdp5_kms, 0);
+
 	return 0;
 }
 
@@ -280,6 +352,8 @@ static int mdp5_enable(struct mdp5_kms *mdp5_kms)
 	DBG("");
 
 	mdp5_kms->enable_count++;
+
+	mdp5_set_bandwidth(mdp5_kms, mdp5_kms->bw_peak);
 
 	clk_prepare_enable(mdp5_kms->ahb_clk);
 	clk_prepare_enable(mdp5_kms->axi_clk);
@@ -807,16 +881,32 @@ fail:
 	return ret;
 }
 
-static int mdp5_setup_interconnect(struct platform_device *pdev)
+static int mdp5_setup_interconnect(struct mdp5_kms *mdp5_kms,
+				   struct platform_device *pdev)
 {
-	struct icc_path *path0 = msm_icc_get(&pdev->dev, "mdp0-mem");
-	struct icc_path *path1 = msm_icc_get(&pdev->dev, "mdp1-mem");
-	struct icc_path *path_rot = msm_icc_get(&pdev->dev, "rotator-mem");
+	static const char * const names[] = {
+		"mdp0-mem", "mdp1-mem", "rotator-mem"
+	};
+	int i;
 
-	if (IS_ERR(path0))
-		return PTR_ERR(path0);
+	BUILD_BUG_ON(ARRAY_SIZE(names) != ARRAY_SIZE(mdp5_kms->paths));
 
-	if (!path0) {
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		struct icc_path *path = msm_icc_get(&pdev->dev, names[i]);
+
+		if (IS_ERR(path)) {
+			/*
+			 * An error on mdp0-mem (such as -EPROBE_DEFER)
+			 * fails the probe; the other paths are optional.
+			 */
+			if (i == 0)
+				return PTR_ERR(path);
+			continue;
+		}
+		mdp5_kms->paths[i] = path;
+	}
+
+	if (!mdp5_kms->paths[0]) {
 		/* no interconnect support is not necessarily a fatal
 		 * condition, the platform may simply not have an
 		 * interconnect driver yet.  But warn about it in case
@@ -824,16 +914,12 @@ static int mdp5_setup_interconnect(struct platform_device *pdev)
 		 * scanout.
 		 */
 		dev_warn(&pdev->dev, "No interconnect support may cause display underflows!\n");
-		return 0;
 	}
 
-	icc_set_bw(path0, 0, MBps_to_icc(6400));
-
-	if (!IS_ERR_OR_NULL(path1))
-		icc_set_bw(path1, 0, MBps_to_icc(6400));
-	if (!IS_ERR_OR_NULL(path_rot))
-		icc_set_bw(path_rot, 0, MBps_to_icc(6400));
-
+	/*
+	 * The paths are voted from mdp5_enable() and dropped in
+	 * mdp5_disable(), so the bus can scale down while the MDP is off.
+	 */
 	return 0;
 }
 
@@ -851,7 +937,14 @@ static int mdp5_dev_probe(struct platform_device *pdev)
 	if (!mdp5_kms)
 		return -ENOMEM;
 
-	ret = mdp5_setup_interconnect(pdev);
+	/*
+	 * Until the first commit the planes are unknown (a bootloader may still
+	 * be scanning out): vote what the downstream "mdss_mdp" vector does.
+	 */
+	mdp5_kms->bw_peak = MBps_to_icc(6400);
+	mdp5_kms->bw_next = mdp5_kms->bw_peak;
+
+	ret = mdp5_setup_interconnect(mdp5_kms, pdev);
 	if (ret)
 		return ret;
 
