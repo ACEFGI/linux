@@ -188,9 +188,10 @@
 
 /*
  * BG co-processor (QCC1110) bgcom link: stock spi_3 (BLSP1 QUP3, gpio8-11),
- * child "qcom,bg-spi" at CS0, 16 MHz, mode 0. Exposed to userspace through
- * spidev (/dev/spidev<bus>.0) for a userspace tool, which loads the
- * stock bg-wear image and reads the crown events. No kernel BG driver yet.
+ * child "qcom,bg-spi" at CS0, 16 MHz, mode 0. The qcom_bgcom driver owns the
+ * link, the BG interrupt (gpio43), the BG2AP status and errfatal lines
+ * (gpio44, gpio72) and the crown sensor switch (gpio40); a userspace tool
+ * loads the BG image and runs its GLINK peer through /dev/bgcom.
  *
  * PIO only: the stock TZ BG loader used the same BAM pipes (8/9), and PIO
  * keeps one variable out of the bring-up. Pin config as stock
@@ -206,6 +207,10 @@
 		compatible = "fossil,hoki-bgcom";
 		reg = <0>;
 		spi-max-frequency = <16000000>;
+		irq-gpios = <&tlmm 43 GPIO_ACTIVE_HIGH>;
+		status-gpios = <&tlmm 44 GPIO_ACTIVE_HIGH>;
+		errfatal-gpios = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+		rsb-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
 	};
 };
 
@@ -624,15 +629,15 @@
 
 &tlmm {
 	/*
-	 * BG handshake and RSB lines, left to userspace (gpiochip cdev) for
-	 * the BG tool. Only the mux (gpio) and the stock pad config (2 mA,
-	 * pull-down, as in the stock DT) are set here; nothing is driven
-	 * at boot. Function "gpio" keeps the pins requestable as GPIOs on
-	 * this strict pin controller.
-	 *   out: 28 tz_ns (AP->BG secure strobe), 40 RSB sensor switch,
-	 *        61 AP2BG status, 62 AP2BG errfatal
-	 *   in:  42 tz_int (bootloader status), 43 bgcom IRQ (level high),
-	 *        44 BG2AP status, 72 BG2AP errfatal
+	 * BG handshake and RSB lines. Only the mux (gpio) and the stock pad
+	 * config (2 mA, pull-down, as in the stock DT) are set here. Function
+	 * "gpio" keeps the pins requestable as GPIOs on this strict pin
+	 * controller.
+	 *   bgcom driver: 40 RSB sensor switch (out), 43 bgcom IRQ (level
+	 *        high), 44 BG2AP status, 72 BG2AP errfatal (in)
+	 *   userspace (gpiochip cdev), for the BG image download: 28 tz_ns
+	 *        (AP->BG secure strobe), 61 AP2BG status, 62 AP2BG errfatal
+	 *        (out), 42 tz_int (bootloader status, in)
 	 * BG soft reset is PM660 GPIO5 (pm660_gpios line 4), unconfigured as
 	 * on stock.
 	 */
