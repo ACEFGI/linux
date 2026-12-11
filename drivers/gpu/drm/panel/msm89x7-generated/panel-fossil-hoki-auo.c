@@ -23,10 +23,14 @@
  *  - brightness: DCS 0x51 with one parameter byte as a short write (0x15),
  *    as the stock bl_ctrl_dcs does, range 0..255.
  * The GPIOs are not touched at probe: the bootloader lit the panel, and it
- * keeps its picture until DSI is really up and prepare() runs.
+ * keeps its picture until DSI is really up and prepare() runs. If the panel
+ * then reports itself awake with the display on, prepare() leaves it as the
+ * bootloader set it up and its picture stays until the first frame arrives:
+ * the on commands start with brightness 0 and take 120 ms, a dip to black.
  */
 
 #include <linux/backlight.h>
+#include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/mod_devicetable.h>
 #include <linux/gpio/consumer.h>
@@ -81,6 +85,23 @@ static void hoki_auo_brightness_multi(struct mipi_dsi_multi_context *dsi_ctx,
 {
 	mipi_dsi_dcs_write_var_seq_multi(dsi_ctx,
 					 MIPI_DCS_SET_DISPLAY_BRIGHTNESS, level);
+}
+
+/* DCS get_power_mode bits */
+#define HOKI_AUO_PM_DISPLAY_ON	BIT(2)
+#define HOKI_AUO_PM_SLEEP_OUT	BIT(4)
+
+/* The panel is awake with its display on, as the bootloader leaves it. */
+static bool hoki_auo_is_lit(struct hoki_auo *ctx)
+{
+	u8 mode;
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	if (mipi_dsi_dcs_get_power_mode(ctx->dsi, &mode) < 0)
+		return false;
+
+	return (mode & (HOKI_AUO_PM_DISPLAY_ON | HOKI_AUO_PM_SLEEP_OUT)) ==
+	       (HOKI_AUO_PM_DISPLAY_ON | HOKI_AUO_PM_SLEEP_OUT);
 }
 
 static int hoki_auo_on(struct hoki_auo *ctx)
@@ -148,6 +169,12 @@ static int hoki_auo_prepare(struct drm_panel *panel)
 		dev_err(dev, "Failed to drive the panel GPIOs: %d\n", ret);
 		regulator_disable(ctx->vddio);
 		return ret;
+	}
+
+	if (hoki_auo_is_lit(ctx)) {
+		dev_info(dev, "panel already on: keeping the bootloader setup and picture\n");
+		ctx->prepared = true;
+		return 0;
 	}
 
 	ret = hoki_auo_on(ctx);
