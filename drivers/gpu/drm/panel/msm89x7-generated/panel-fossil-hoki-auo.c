@@ -35,6 +35,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
 
 #include <video/mipi_display.h>
@@ -50,7 +51,9 @@ struct hoki_auo {
 	struct regulator *vddio;
 	struct gpio_desc *enable_gpio;
 	struct gpio_desc *reset_gpio;
+	struct mutex lock;	/* prepared, idle, and every DCS write */
 	bool prepared;
+	bool idle;
 };
 
 static inline
@@ -152,11 +155,50 @@ static int hoki_auo_off(struct hoki_auo *ctx)
 	return dsi_ctx.accum_err;
 }
 
+/*
+ * Panel idle mode (DCS 0x39/0x38): the panel drops to its low refresh
+ * rate (15 Hz, stock qcom,mdss-dsi-idle-fps) and reduced colour depth.
+ * Stock sends idle on in HS and idle off in LP, each as page select
+ * "fe 00" then the DCS command, with 30 ms after it. Caller holds the lock
+ * and the panel is prepared.
+ */
+static int hoki_auo_set_idle_locked(struct hoki_auo *ctx, bool on)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+	unsigned long old_flags = dsi->mode_flags;
+
+	if (on == ctx->idle)
+		return 0;
+
+	if (on)
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	else
+		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfe, 0x00);
+	if (on)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_ENTER_IDLE_MODE);
+	else
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_EXIT_IDLE_MODE);
+	mipi_dsi_msleep(&dsi_ctx, 30);
+
+	dsi->mode_flags = old_flags;
+
+	if (dsi_ctx.accum_err)
+		return dsi_ctx.accum_err;
+
+	ctx->idle = on;
+	return 0;
+}
+
 static int hoki_auo_prepare(struct drm_panel *panel)
 {
 	struct hoki_auo *ctx = to_hoki_auo(panel);
 	struct device *dev = &ctx->dsi->dev;
 	int ret;
+
+	guard(mutex)(&ctx->lock);
 
 	ret = regulator_enable(ctx->vddio);
 	if (ret < 0) {
@@ -186,6 +228,7 @@ static int hoki_auo_prepare(struct drm_panel *panel)
 	}
 
 	ctx->prepared = true;
+	ctx->idle = false;
 	return 0;
 }
 
@@ -195,6 +238,15 @@ static int hoki_auo_unprepare(struct drm_panel *panel)
 	struct device *dev = &ctx->dsi->dev;
 	int ret;
 
+	guard(mutex)(&ctx->lock);
+
+	/*
+	 * The panel keeps power and reset across off, so its idle bit could
+	 * survive into the next power-on: leave idle before sleeping.
+	 */
+	if (ctx->idle && hoki_auo_set_idle_locked(ctx, false))
+		dev_warn(dev, "Failed to leave idle mode before power off\n");
+	ctx->idle = false;
 	ctx->prepared = false;
 
 	ret = hoki_auo_off(ctx);
@@ -257,11 +309,14 @@ static int hoki_auo_bl_update_status(struct backlight_device *bl)
 	struct hoki_auo *ctx = bl_get_data(bl);
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
-	unsigned long old_flags = dsi->mode_flags;
+	unsigned long old_flags;
+
+	guard(mutex)(&ctx->lock);
 
 	if (!ctx->prepared)
 		return 0;
 
+	old_flags = dsi->mode_flags;
 	/* Stock sends brightness in HS mode. */
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	hoki_auo_brightness_multi(&dsi_ctx, backlight_get_brightness(bl));
@@ -269,6 +324,50 @@ static int hoki_auo_bl_update_status(struct backlight_device *bl)
 
 	return dsi_ctx.accum_err;
 }
+
+/*
+ * idle_mode (0/1) on the panel's DSI device: enter or leave panel idle mode.
+ * Only while the panel is powered (-EBUSY otherwise). It needs the DSI host
+ * powered: with msm.dsi_self_refresh_power_off=1 a write made while the
+ * display is in self refresh fails, so write it right after the commit
+ * that should be shown in idle.
+ */
+static ssize_t idle_mode_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct hoki_auo *ctx = mipi_dsi_get_drvdata(to_mipi_dsi_device(dev));
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(ctx->idle));
+}
+
+static ssize_t idle_mode_store(struct device *dev,
+			       struct device_attribute *attr,
+			       const char *buf, size_t len)
+{
+	struct hoki_auo *ctx = mipi_dsi_get_drvdata(to_mipi_dsi_device(dev));
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+
+	scoped_guard(mutex, &ctx->lock) {
+		if (!ctx->prepared)
+			ret = -EBUSY;
+		else
+			ret = hoki_auo_set_idle_locked(ctx, on);
+	}
+
+	return ret ? ret : len;
+}
+static DEVICE_ATTR_RW(idle_mode);
+
+static struct attribute *hoki_auo_attrs[] = {
+	&dev_attr_idle_mode.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(hoki_auo);
 
 static const struct backlight_ops hoki_auo_bl_ops = {
 	.update_status = hoki_auo_bl_update_status,
@@ -300,6 +399,10 @@ static int hoki_auo_probe(struct mipi_dsi_device *dsi)
 				   DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
+
+	ret = devm_mutex_init(dev, &ctx->lock);
+	if (ret)
+		return ret;
 
 	ctx->vddio = devm_regulator_get(dev, "vddio");
 	if (IS_ERR(ctx->vddio))
@@ -368,6 +471,7 @@ static struct mipi_dsi_driver hoki_auo_driver = {
 	.driver = {
 		.name = "panel-auo-416p-amoled",
 		.of_match_table = hoki_auo_of_match,
+		.dev_groups = hoki_auo_groups,
 	},
 };
 module_mipi_dsi_driver(hoki_auo_driver);
