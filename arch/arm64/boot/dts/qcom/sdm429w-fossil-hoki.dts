@@ -269,6 +269,9 @@
 		touchscreen-size-x = <416>;
 		touchscreen-size-y = <416>;
 
+		/* the controller's gesture wake (ambient/sleep display mode) */
+		wakeup-source;
+
 		pinctrl-0 = <&ts_int_default>, <&ts_reset_default>;
 		pinctrl-names = "default";
 	};
