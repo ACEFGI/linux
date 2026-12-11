@@ -9,7 +9,9 @@
 #include <linux/kernel.h>
 #include <linux/list.h>
 #include <linux/module.h>
+#include <linux/moduleparam.h>
 #include <linux/of.h>
+#include <linux/panic.h>
 #include <linux/reboot.h>
 #include <linux/reboot-mode.h>
 #include <linux/slab.h>
@@ -114,6 +116,61 @@ static int reboot_mode_notify(struct notifier_block *this,
 	return NOTIFY_DONE;
 }
 
+/*
+ * panic_mode: the reboot mode to set when the kernel restarts after a panic.
+ * A panic restart goes through emergency_restart(), which skips the reboot
+ * notifiers, so the bootloader normally sees no reboot mode at all and boots
+ * its default target. Empty (the default) keeps that behaviour. Userspace can
+ * set it at runtime, e.g. only once the system has booted far enough that a
+ * panic should come back to the same OS rather than to the default target.
+ *
+ * The mode is written from a restart handler, after the panic dump and the
+ * panic timeout, so the driver's write() must work in atomic context with
+ * the other CPUs stopped.
+ */
+static char panic_mode[32];
+
+static int panic_mode_set(const char *val, const struct kernel_param *kp)
+{
+	char buf[sizeof(panic_mode)];
+
+	if (strscpy(buf, val, sizeof(buf)) < 0)
+		return -EINVAL;
+
+	strscpy(panic_mode, strim(buf), sizeof(panic_mode));
+	return 0;
+}
+
+static int panic_mode_get(char *buffer, const struct kernel_param *kp)
+{
+	return sysfs_emit(buffer, "%s\n", panic_mode);
+}
+
+static const struct kernel_param_ops panic_mode_ops = {
+	.set = panic_mode_set,
+	.get = panic_mode_get,
+};
+module_param_cb(panic_mode, &panic_mode_ops, NULL, 0644);
+MODULE_PARM_DESC(panic_mode, "Reboot mode to set on a restart after a panic (default: none)");
+
+static int reboot_mode_panic_restart(struct notifier_block *this,
+				     unsigned long mode, void *cmd)
+{
+	struct reboot_mode_driver *reboot;
+	unsigned int magic;
+
+	if (!panic_in_progress() || !panic_mode[0])
+		return NOTIFY_DONE;
+
+	reboot = container_of(this, struct reboot_mode_driver,
+			      panic_restart_notifier);
+	magic = get_reboot_mode_magic(reboot, panic_mode);
+	if (magic)
+		reboot->write(reboot, magic);
+
+	return NOTIFY_DONE;
+}
+
 static int reboot_mode_create_device(struct reboot_mode_driver *reboot)
 {
 	struct reboot_mode_sysfs_data *priv;
@@ -211,6 +268,11 @@ int reboot_mode_register(struct reboot_mode_driver *reboot)
 	reboot->reboot_notifier.notifier_call = reboot_mode_notify;
 	register_reboot_notifier(&reboot->reboot_notifier);
 
+	/* Run before the restart handlers that actually reset (default 128). */
+	reboot->panic_restart_notifier.notifier_call = reboot_mode_panic_restart;
+	reboot->panic_restart_notifier.priority = 192;
+	register_restart_handler(&reboot->panic_restart_notifier);
+
 	ret = reboot_mode_create_device(reboot);
 	if (ret)
 		goto error;
@@ -263,6 +325,7 @@ int reboot_mode_unregister(struct reboot_mode_driver *reboot)
 	struct mode_info *info;
 
 	unregister_reboot_notifier(&reboot->reboot_notifier);
+	unregister_restart_handler(&reboot->panic_restart_notifier);
 	reboot_mode_unregister_device(reboot);
 
 	list_for_each_entry(info, &reboot->head, list)
