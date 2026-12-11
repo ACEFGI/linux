@@ -114,6 +114,16 @@ static int cpufreq_init(struct cpufreq_policy *policy)
 	policy->cpuinfo.transition_latency = transition_latency;
 	policy->dvfs_possible_from_any_cpu = true;
 
+	/*
+	 * cpufreq calls ->target_index() only when the frequency changes, so
+	 * on a CPU that boots at a frequency of its OPP table the votes of
+	 * that OPP (interconnect bandwidth, required OPPs) would never be
+	 * applied. Apply them now; the clock rate itself doesn't change.
+	 */
+	ret = dev_pm_opp_set_rate(cpu_dev, clk_get_rate(cpu_clk));
+	if (ret)
+		dev_warn(cpu_dev, "failed to apply the boot OPP: %d\n", ret);
+
 	return 0;
 }
 
