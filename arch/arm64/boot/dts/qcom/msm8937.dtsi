@@ -515,6 +515,23 @@
 				};
 			};
 		};
+
+		mpm: interrupt-controller {
+			compatible = "qcom,mpm";
+			qcom,rpm-msg-ram = <&apss_mpm>;
+			interrupts = <GIC_SPI 171 IRQ_TYPE_EDGE_RISING>;
+			mboxes = <&apcs1 1>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			#power-domain-cells = <0>;
+			interrupt-parent = <&intc>;
+			qcom,mpm-pin-count = <64>;
+			qcom,mpm-pin-map = <2 184>,  /* TSENS uplow */
+					   <49 140>, /* USB async wakeup */
+					   <53 72>,  /* MDSS */
+					   <58 134>, /* USB */
+					   <62 190>; /* SPMI periph_irq */
+		};
 	};
 
 	smp2p-adsp {
@@ -773,6 +790,10 @@
 				reg = <0x150 0x50>;
 			};
 
+			apss_mpm: sram@1d0 {
+				reg = <0x1d0 0x30>;
+			};
+
 			mpss_master_stats: sram@1150 {
 				reg = <0x1150 0x50>;
 			};
@@ -823,7 +844,7 @@
 			compatible = "qcom,msm8937-tsens", "qcom,tsens-v1";
 			reg = <0x004a9000 0x1000>,
 			      <0x004a8000 0x1000>;
-			interrupts = <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts-extended = <&mpm 2 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "uplow";
 			nvmem-cells = <&tsens_mode>,
 				      <&tsens_base1>, <&tsens_base2>,
@@ -864,6 +885,7 @@
 			compatible = "qcom,msm8917-pinctrl";
 			reg = <0x01000000 0x300000>;
 			interrupts = <GIC_SPI 208 IRQ_TYPE_LEVEL_HIGH>;
+			wakeup-parent = <&mpm>;
 			gpio-controller;
 			gpio-ranges = <&tlmm 0 0 134>;
 			#gpio-cells = <2>;
@@ -1790,7 +1812,7 @@
 				    "intr",
 				    "cnfg";
 			interrupt-names = "periph_irq";
-			interrupts = <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts-extended = <&mpm 62 IRQ_TYPE_LEVEL_HIGH>;
 			qcom,ee = <0>;
 			qcom,channel = <0>;
 			#address-cells = <2>;
