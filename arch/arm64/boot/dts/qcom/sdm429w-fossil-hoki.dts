@@ -89,10 +89,17 @@
 		};
 
 		/*
-		 * Top 1 MiB of DRAM. The stock kernel maps 0x8a200000-0xbfffffff
-		 * as ordinary System RAM and no stock reserved-memory node or
-		 * firmware carve-out lives here, so the bootloaders leave it
-		 * alone across a warm reset.
+		 * Top 1 MiB of DRAM. No firmware carve-out lives here (the
+		 * stock kernel only places a reusable CMA pool at the top of
+		 * RAM), and the bootloaders leave it alone across a reset.
+		 *
+		 * The contents survive only a PMIC warm reset. On a restart
+		 * with the default reboot mode (cold), pm8941-pwrkey sets the
+		 * PS_HOLD reset type to hard reset, which powers DDR down and
+		 * corrupts the region. Restart with reboot=warm (or
+		 * /sys/kernel/reboot/mode) when the records must survive. A
+		 * panic restart skips the reboot notifiers and keeps the
+		 * reset type the bootloader programmed (warm on this board).
 		 */
 		ramoops@bff00000 {
 			compatible = "ramoops";
