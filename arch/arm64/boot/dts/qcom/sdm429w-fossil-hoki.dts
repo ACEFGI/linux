@@ -5,6 +5,7 @@
 /dts-v1/;
 #include <dt-bindings/arm/qcom,ids.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/gpio-keys.h>
 #include <dt-bindings/input/qcom,spmi-haptics.h>
 #include "sdm429w.dtsi"
 #include "pm660.dtsi"
@@ -79,6 +80,9 @@
 			linux,code = <KEY_VOLUMEUP>;
 			gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
 			debounce-interval = <15>;
+			wakeup-source;
+			/* a press wakes the system; the release does not */
+			wakeup-event-action = <EV_ACT_ASSERTED>;
 		};
 	};
 
