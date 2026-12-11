@@ -10,6 +10,7 @@
 
 #include <linux/bits.h>
 #include <linux/devm-helpers.h>
+#include <linux/extcon-provider.h>
 #include <linux/iio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
@@ -392,6 +393,7 @@ struct smb_match_data {
  * @batt_info:		Battery data from DT
  * @status_change_work: Worker to handle plug/unplug events
  * @cable_irq:		USB plugin IRQ
+ * @edev:		extcon device reporting USB VBUS (plugin) state
  * @wakeup_enabled:	If the cable IRQ will cause a wakeup
  * @usb_in_i_chan:	USB_IN current measurement channel
  * @usb_in_v_chan:	USB_IN voltage measurement channel
@@ -409,6 +411,7 @@ struct smb_chip {
 	struct delayed_work status_change_work;
 	int cable_irq;
 	bool wakeup_enabled;
+	struct extcon_dev *edev;
 
 	struct iio_channel *usb_in_i_chan;
 	struct iio_channel *usb_in_v_chan;
@@ -755,10 +758,32 @@ static irqreturn_t smb_handle_batt_overvoltage(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static const unsigned int smb_extcon_cable[] = {
+	EXTCON_USB,
+	EXTCON_NONE,
+};
+
+/*
+ * Report VBUS as the USBIN plugin status, so that a USB peripheral
+ * controller using this charger as its VBUS extcon can stop its PHY while
+ * nothing is plugged in.
+ */
+static void smb_update_extcon(struct smb_chip *chip)
+{
+	unsigned int stat;
+
+	if (regmap_read(chip->regmap, chip->base + INT_RT_STS, &stat) < 0)
+		return;
+
+	extcon_set_state_sync(chip->edev, EXTCON_USB,
+			      !!(stat & USBIN_PLUGIN_RT_STS_BIT));
+}
+
 static irqreturn_t smb_handle_usb_plugin(int irq, void *data)
 {
 	struct smb_chip *chip = data;
 
+	smb_update_extcon(chip);
 	power_supply_changed(chip->chg_psy);
 
 	schedule_delayed_work(&chip->status_change_work,
@@ -1134,6 +1159,16 @@ static int smb_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to get battery info\n");
 
+	chip->edev = devm_extcon_dev_allocate(chip->dev, smb_extcon_cable);
+	if (IS_ERR(chip->edev))
+		return dev_err_probe(chip->dev, PTR_ERR(chip->edev),
+				     "Failed to allocate extcon device\n");
+
+	rc = devm_extcon_dev_register(chip->dev, chip->edev);
+	if (rc)
+		return dev_err_probe(chip->dev, rc,
+				     "Failed to register extcon device\n");
+
 	rc = devm_delayed_work_autocancel(chip->dev, &chip->status_change_work,
 					  smb_status_change_work);
 	if (rc)
@@ -1175,6 +1210,8 @@ static int smb_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc, "Couldn't set wake irq\n");
 
 	platform_set_drvdata(pdev, chip);
+
+	smb_update_extcon(chip);
 
 	/* Initialise charger state */
 	schedule_delayed_work(&chip->status_change_work, 0);
