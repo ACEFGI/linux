@@ -27,10 +27,13 @@
 #include <linux/input/mt.h>
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
+#include <linux/ktime.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/pm.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
+#include <linux/string.h>
 #include <linux/unaligned.h>
 
 /* PDA2 page 0 registers */
@@ -47,12 +50,23 @@
 
 /* Host commands, written to RM_PDA2_REG_HOST_CMD */
 #define RM_PDA2_HOST_CMD_PWR_SLEEP	0x30
+#define RM_PDA2_HOST_CMD_DISPLAY_MODE	0x33	/* + 16-bit mode, LE, at bytes 2-3 */
+
+/* Display modes for RM_PDA2_HOST_CMD_DISPLAY_MODE (downstream HOST_NOTIFY_EN) */
+#define RM_DISPLAY_ACTIVE		0x00
+#define RM_DISPLAY_AMBIENT		0x01
+#define RM_DISPLAY_SLEEP		0x02
 
 /* PDA mode byte, last byte of the PDA_CFG value */
 #define RM_PDA_MODE_ENABLE		0x80
 
 /* PDA address of the register read by raydium_check_i2c_ready() */
 #define RM_PDA_CHECK_I2C_ADDR		0x500009bc
+/* Gesture result: [0] ready, [1] type, [2] direction (downstream header) */
+#define RM_PDA_GESTURE_RESULT_ADDR	0x200005f0
+
+/* A double tap: the second wake interrupt within this time of the first */
+#define RM_PDA2_DOUBLE_TAP_MS		500
 
 /* Touch report status block (RM_PDA2_REG_TCH_RPT_STATUS) */
 #define RM_STATUS_SEQ			0
@@ -95,7 +109,18 @@ struct rm_pda2_ts {
 
 	u8 last_seq;
 	u8 slot_id[RM_PDA2_MAX_TOUCHES];
+	bool asleep;	/* sleep command sent: wake with a hardware reset */
+	u8 display_mode;	/* RM_DISPLAY_*, last one sent */
+	ktime_t last_tap;	/* previous wake interrupt in a low-power mode */
 };
+
+/*
+ * Taps that make a wake: 2 (double tap) by default. The firmware's own wake
+ * gesture is not documented; if it already is a double tap, set this to 1.
+ */
+static unsigned int wake_taps = 2;
+module_param(wake_taps, uint, 0644);
+MODULE_PARM_DESC(wake_taps, "wake gesture interrupts that make one wake (1 or 2)");
 
 /* raydium_i2c_pda2_read() */
 static int rm_pda2_read(struct rm_pda2_ts *ts, u8 reg, void *buf, u16 len)
@@ -164,16 +189,16 @@ static void rm_pda2_hw_reset(struct rm_pda2_ts *ts)
 }
 
 /*
- * raydium_check_i2c_ready(): point the PDA window at 0x500009bc in byte
- * mode, switch to PDA for one access and read four bytes back.
+ * Read four bytes of PDA memory: point the PDA window at @addr in byte mode,
+ * switch to PDA for one access and read back (raydium_check_i2c_ready()).
  */
-static int rm_pda2_check_i2c(struct rm_pda2_ts *ts, u8 *id)
+static int rm_pda2_pda_read(struct rm_pda2_ts *ts, u32 addr, u8 *buf)
 {
 	const u8 cfg[4] = {
-		(RM_PDA_CHECK_I2C_ADDR >> 8) & 0xff,	/* 0x09 */
-		(RM_PDA_CHECK_I2C_ADDR >> 16) & 0xff,	/* 0x00 */
-		(RM_PDA_CHECK_I2C_ADDR >> 24) & 0xff,	/* 0x50 */
-		RM_PDA_MODE_ENABLE,			/* 0x80 */
+		(addr >> 8) & 0xff,
+		(addr >> 16) & 0xff,
+		(addr >> 24) & 0xff,
+		RM_PDA_MODE_ENABLE,
 	};
 	int error;
 
@@ -189,7 +214,12 @@ static int rm_pda2_check_i2c(struct rm_pda2_ts *ts, u8 *id)
 	if (error)
 		return error;
 
-	return rm_pda2_read(ts, RM_PDA_CHECK_I2C_ADDR & 0xff, id, 4);
+	return rm_pda2_read(ts, addr & 0xff, buf, 4);
+}
+
+static int rm_pda2_check_i2c(struct rm_pda2_ts *ts, u8 *id)
+{
+	return rm_pda2_pda_read(ts, RM_PDA_CHECK_I2C_ADDR, id);
 }
 
 /* raydium_fw_update_check(): FW version is in page 0, register 0x06 */
@@ -283,6 +313,38 @@ static void rm_pda2_release_all(struct rm_pda2_ts *ts)
 	rm_pda2_report_touches(ts, NULL, 0);
 }
 
+/*
+ * In the ambient and sleep display modes the firmware scans at low power
+ * and interrupts only for its wake gesture; it reports no points. Each such
+ * interrupt keeps the system awake long enough for a second tap, and
+ * wake_taps of them within RM_PDA2_DOUBLE_TAP_MS make one KEY_WAKEUP.
+ */
+static void rm_pda2_wake_gesture(struct rm_pda2_ts *ts)
+{
+	struct device *dev = &ts->client->dev;
+	ktime_t now = ktime_get();
+	u8 result[4];
+
+	pm_wakeup_event(dev, RM_PDA2_DOUBLE_TAP_MS + 100);
+
+	if (!rm_pda2_pda_read(ts, RM_PDA_GESTURE_RESULT_ADDR, result))
+		dev_dbg(dev, "wake gesture: ready %#04x type %#04x direction %#04x\n",
+			result[0], result[1], result[2]);
+
+	if (READ_ONCE(wake_taps) >= 2 &&
+	    (!ts->last_tap ||
+	     ktime_ms_delta(now, ts->last_tap) > RM_PDA2_DOUBLE_TAP_MS)) {
+		ts->last_tap = now;
+		return;
+	}
+
+	ts->last_tap = 0;
+	input_report_key(ts->input, KEY_WAKEUP, 1);
+	input_sync(ts->input);
+	input_report_key(ts->input, KEY_WAKEUP, 0);
+	input_sync(ts->input);
+}
+
 /* raydium_read_touchdata() */
 static irqreturn_t rm_pda2_irq(int irq, void *dev_id)
 {
@@ -293,6 +355,9 @@ static irqreturn_t rm_pda2_irq(int irq, void *dev_id)
 	unsigned int count;
 	u8 ack = 0;
 	int error;
+
+	if (READ_ONCE(ts->display_mode) != RM_DISPLAY_ACTIVE)
+		rm_pda2_wake_gesture(ts);
 
 	error = rm_pda2_set_page(ts, RM_PDA2_PAGE_0);
 	if (error)
@@ -370,6 +435,129 @@ static int rm_pda2_power_on(struct rm_pda2_ts *ts)
 	return 0;
 }
 
+/* raydium_ts_close(): page 0, then host command 0x30 (sleep) */
+static void rm_pda2_sleep(struct rm_pda2_ts *ts)
+{
+	u8 cmd = RM_PDA2_HOST_CMD_PWR_SLEEP;
+	int error;
+
+	error = rm_pda2_set_page(ts, RM_PDA2_PAGE_0);
+	if (!error)
+		error = rm_pda2_write(ts, RM_PDA2_REG_HOST_CMD, &cmd, 1);
+	if (error)
+		dev_warn(&ts->client->dev,
+			 "failed to put controller to sleep: %d\n", error);
+
+	/* Even if the command failed, the next start resets the controller. */
+	ts->asleep = true;
+}
+
+/* raydium_notify_function(): host command 0x33 with the display mode */
+static int rm_pda2_set_display_mode(struct rm_pda2_ts *ts, u8 mode)
+{
+	u8 cmd[4] = { RM_PDA2_HOST_CMD_DISPLAY_MODE, 0, mode, 0 };
+	int error;
+
+	error = rm_pda2_set_page(ts, RM_PDA2_PAGE_0);
+	if (!error)
+		error = rm_pda2_write(ts, RM_PDA2_REG_HOST_CMD, cmd, sizeof(cmd));
+	if (!error) {
+		ts->last_tap = 0;
+		WRITE_ONCE(ts->display_mode, mode);
+	}
+
+	return error;
+}
+
+/*
+ * display_mode: "active", "ambient" or "sleep". The downstream driver
+ * sends ambient with the panel in its low-power (always-on) state and sleep
+ * with the panel off; in both the controller scans at low power for its
+ * wake gesture, which this driver reports as KEY_WAKEUP and, if the device
+ * may wake the system, as a system wakeup. Normal touch reports resume in
+ * "active". Only while the input device is open and not inhibited.
+ */
+static const char * const rm_pda2_display_modes[] = {
+	[RM_DISPLAY_ACTIVE] = "active",
+	[RM_DISPLAY_AMBIENT] = "ambient",
+	[RM_DISPLAY_SLEEP] = "sleep",
+};
+
+static ssize_t display_mode_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct rm_pda2_ts *ts = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%s\n",
+			  rm_pda2_display_modes[READ_ONCE(ts->display_mode)]);
+}
+
+static ssize_t display_mode_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t len)
+{
+	struct rm_pda2_ts *ts = dev_get_drvdata(dev);
+	int mode, error;
+
+	mode = sysfs_match_string(rm_pda2_display_modes, buf);
+	if (mode < 0)
+		return mode;
+
+	guard(mutex)(&ts->input->mutex);
+	if (!input_device_enabled(ts->input) || ts->asleep)
+		return -EBUSY;
+
+	if (mode != RM_DISPLAY_ACTIVE)
+		rm_pda2_release_all(ts);
+
+	error = rm_pda2_set_display_mode(ts, mode);
+
+	return error ? error : len;
+}
+static DEVICE_ATTR_RW(display_mode);
+
+static struct attribute *rm_pda2_attrs[] = {
+	&dev_attr_display_mode.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(rm_pda2);
+
+/*
+ * The controller scans only while the input device is open and not
+ * inhibited; otherwise it sleeps. Userspace that turns the screen off can
+ * write 1 to the input device's "inhibited" attribute to stop scanning.
+ */
+static int rm_pda2_start(struct rm_pda2_ts *ts)
+{
+	/* raydium_ts_open(): the controller is woken by a hardware reset */
+	if (ts->asleep) {
+		rm_pda2_hw_reset(ts);
+		ts->asleep = false;
+		ts->display_mode = RM_DISPLAY_ACTIVE;
+	}
+
+	enable_irq(ts->client->irq);
+
+	return 0;
+}
+
+static void rm_pda2_stop(struct rm_pda2_ts *ts)
+{
+	disable_irq(ts->client->irq);
+	rm_pda2_sleep(ts);
+	rm_pda2_release_all(ts);
+}
+
+static int rm_pda2_open(struct input_dev *input)
+{
+	return rm_pda2_start(input_get_drvdata(input));
+}
+
+static void rm_pda2_close(struct input_dev *input)
+{
+	rm_pda2_stop(input_get_drvdata(input));
+}
+
 static int rm_pda2_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -428,6 +616,10 @@ static int rm_pda2_probe(struct i2c_client *client)
 	ts->input = input;
 	input->name = "Raydium PDA2 Touchscreen";
 	input->id.bustype = BUS_I2C;
+	input->open = rm_pda2_open;
+	input->close = rm_pda2_close;
+	input_set_drvdata(input, ts);
+	input_set_capability(input, EV_KEY, KEY_WAKEUP);
 
 	input_set_abs_params(input, ABS_MT_POSITION_X,
 			     0, RM_PDA2_DEFAULT_MAX_X, 0, 0);
@@ -447,10 +639,15 @@ static int rm_pda2_probe(struct i2c_client *client)
 		return error;
 
 	/* Trigger type comes from the device tree */
+	/* Enabled by the first open */
 	error = devm_request_threaded_irq(dev, client->irq, NULL, rm_pda2_irq,
-					  IRQF_ONESHOT, client->name, ts);
+					  IRQF_ONESHOT | IRQF_NO_AUTOEN,
+					  client->name, ts);
 	if (error)
 		return dev_err_probe(dev, error, "failed to request IRQ\n");
+
+	/* Sleep until someone opens the device */
+	rm_pda2_sleep(ts);
 
 	error = input_register_device(input);
 	if (error)
@@ -462,19 +659,20 @@ static int rm_pda2_probe(struct i2c_client *client)
 static int rm_pda2_suspend(struct device *dev)
 {
 	struct rm_pda2_ts *ts = dev_get_drvdata(dev);
-	u8 cmd = RM_PDA2_HOST_CMD_PWR_SLEEP;
-	int error;
 
-	disable_irq(ts->client->irq);
+	guard(mutex)(&ts->input->mutex);
+	if (!input_device_enabled(ts->input))
+		return 0;
 
-	/* raydium_ts_close(): page 0, then host command 0x30 (sleep) */
-	error = rm_pda2_set_page(ts, RM_PDA2_PAGE_0);
-	if (!error)
-		error = rm_pda2_write(ts, RM_PDA2_REG_HOST_CMD, &cmd, 1);
-	if (error)
-		dev_warn(dev, "failed to put controller to sleep: %d\n", error);
+	/*
+	 * Gesture wake: leave the controller scanning in its low-power
+	 * display mode. The I2C core arms the IRQ as a wake IRQ when the
+	 * node has "wakeup-source" and wakeup is enabled.
+	 */
+	if (ts->display_mode != RM_DISPLAY_ACTIVE && device_may_wakeup(dev))
+		return 0;
 
-	rm_pda2_release_all(ts);
+	rm_pda2_stop(ts);
 
 	return 0;
 }
@@ -483,12 +681,15 @@ static int rm_pda2_resume(struct device *dev)
 {
 	struct rm_pda2_ts *ts = dev_get_drvdata(dev);
 
-	/* raydium_ts_open(): the controller is woken by a hardware reset */
-	rm_pda2_hw_reset(ts);
+	guard(mutex)(&ts->input->mutex);
+	if (!input_device_enabled(ts->input))
+		return 0;
 
-	enable_irq(ts->client->irq);
+	if (ts->display_mode != RM_DISPLAY_ACTIVE && !ts->asleep &&
+	    device_may_wakeup(dev))
+		return 0;
 
-	return 0;
+	return rm_pda2_start(ts);
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(rm_pda2_pm_ops, rm_pda2_suspend, rm_pda2_resume);
@@ -512,6 +713,7 @@ static struct i2c_driver rm_pda2_driver = {
 		.name = "raydium-pda2",
 		.of_match_table = rm_pda2_of_match,
 		.pm = pm_sleep_ptr(&rm_pda2_pm_ops),
+		.dev_groups = rm_pda2_groups,
 	},
 	.probe = rm_pda2_probe,
 	.id_table = rm_pda2_id,
