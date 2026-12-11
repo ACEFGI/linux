@@ -21,6 +21,15 @@
 };
 
 /*
+ * The GPU has no rail of its own: it runs on CX, so its OPPs' required-opps
+ * vote CX corners (downstream votes them from the gfx3d clock instead).
+ */
+&gpu {
+	power-domains = <&gcc OXILI_GX_GDSC>, <&rpmpd SDM429W_VDDCX>;
+	power-domain-names = "gx", "cx";
+};
+
+/*
  * The SDM429W downstream kgsl table has only two GPU levels:
  * 320 MHz and 19.2 MHz.
  */
