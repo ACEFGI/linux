@@ -73,12 +73,19 @@ static int disable_clk(struct msm_gpu *gpu)
 	clk_bulk_disable_unprepare(gpu->nr_clocks, gpu->grp_clks);
 
 	/*
-	 * Set the clock to a deliberately low rate. On older targets the clock
+	 * Drop the OPP's votes (interconnect bandwidth, required OPPs), then
+	 * set the clock to a deliberately low rate. On older targets the clock
 	 * speed had to be non zero to avoid problems. On newer targets this
 	 * will be rounded down to zero anyway so it all works out.
+	 *
+	 * Don't set the low rate through the OPP table: it rounds up to the
+	 * nearest OPP, often the fastest, and keeps that OPP's votes while the
+	 * GPU is off. enable_clk() sets an OPP again, which restores them.
 	 */
-	if (gpu->core_clk)
-		dev_pm_opp_set_rate(&gpu->pdev->dev, 27000000);
+	if (gpu->core_clk) {
+		dev_pm_opp_set_rate(&gpu->pdev->dev, 0);
+		clk_set_rate(gpu->core_clk, 27000000);
+	}
 
 	if (gpu->rbbmtimer_clk)
 		clk_set_rate(gpu->rbbmtimer_clk, 0);
