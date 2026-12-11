@@ -4,6 +4,7 @@
  * Copyright (c) 2010-2020, The Linux Foundation. All rights reserved.
  */
 
+#include <clocksource/arm_arch_timer.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/init.h>
@@ -21,6 +22,8 @@
 #include <linux/slab.h>
 #include <linux/soc/qcom/irq.h>
 #include <linux/spinlock.h>
+#include <linux/suspend.h>
+#include <linux/timekeeping.h>
 
 /*
  * This is the driver for Qualcomm MPM (MSM Power Manager) interrupt controller,
@@ -68,6 +71,9 @@
 #define MPM_REG_RISING_EDGE	2
 #define MPM_REG_POLARITY	3
 #define MPM_REG_STATUS		4
+
+#define MPM_REG_TIMER0		0x00
+#define MPM_REG_TIMER1		0x04
 
 /* MPM pin map to GIC hwirq */
 struct mpm_gic_map {
@@ -292,11 +298,70 @@ static irqreturn_t qcom_mpm_handler(int irq, void *dev_id)
 	return ret;
 }
 
+/*
+ * The earliest hrtimer expiry the CPU PM domain governor found for the
+ * domains below the MPM, or KTIME_MAX if none of them has a governor.
+ */
+static ktime_t mpm_pd_next_hrtimer(struct generic_pm_domain *genpd)
+{
+	ktime_t next = KTIME_MAX;
+	struct gpd_link *link;
+
+	list_for_each_entry(link, &genpd->parent_links, parent_node) {
+		struct generic_pm_domain *child = link->child;
+
+		if (child->gd && ktime_before(child->gd->next_hrtimer, next))
+			next = child->gd->next_hrtimer;
+	}
+
+	return next;
+}
+
+/*
+ * In deep sleep the APSS timers cannot wake the AP: RPM wakes it when the
+ * MPM timer expires. Program the vMPM timer with the next wakeup, in arch
+ * counter ticks.
+ */
+static void mpm_write_next_wakeup(struct qcom_mpm_priv *priv)
+{
+	ktime_t next = mpm_pd_next_hrtimer(&priv->genpd);
+	s64 now, delta_ns;
+	u64 ticks;
+
+	if (next == KTIME_MAX)
+		return;
+
+	/* ktime_get() must not be used once timekeeping is suspended */
+	now = ktime_get_mono_fast_ns();
+	delta_ns = ktime_to_ns(next) - now;
+
+	if (delta_ns > 0) {
+		ticks = arch_timer_read_counter() +
+			mul_u64_u32_div(delta_ns, arch_timer_get_rate(),
+					NSEC_PER_SEC);
+	} else if (pm_suspend_target_state != PM_SUSPEND_ON) {
+		/*
+		 * Entered from system suspend (s2idle included): the governor
+		 * did not run and its value is stale. Only a wakeup interrupt
+		 * ends this sleep.
+		 */
+		ticks = U64_MAX;
+	} else {
+		/* The next timer is due: ask RPM to wake us at once */
+		ticks = arch_timer_read_counter();
+	}
+
+	writel_relaxed(lower_32_bits(ticks), priv->base + MPM_REG_TIMER0);
+	writel_relaxed(upper_32_bits(ticks), priv->base + MPM_REG_TIMER1);
+}
+
 static int mpm_pd_power_off(struct generic_pm_domain *genpd)
 {
 	struct qcom_mpm_priv *priv = container_of(genpd, struct qcom_mpm_priv,
 						  genpd);
 	int i, ret;
+
+	mpm_write_next_wakeup(priv);
 
 	for (i = 0; i < priv->reg_stride; i++)
 		qcom_mpm_write(priv, MPM_REG_STATUS, i, 0);
