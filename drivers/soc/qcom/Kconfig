@@ -278,6 +278,20 @@ config QCOM_STATS
 	  various SoC level low power modes statistics and export to debugfs
 	  interface.
 
+config QCOM_BGCOM
+	tristate "Qualcomm BG co-processor SPI link and crown input"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on SPI && INPUT && GPIOLIB
+	help
+	  Driver for the SPI link to the BG co-processor of some Snapdragon
+	  Wear watches. It services the BG interrupt, lets the BG sleep while
+	  the link is idle, reports crown rotation as an input device and
+	  gives userspace the BG's GLINK stream and image download through
+	  /dev/bgcom.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called qcom_bgcom.
+
 config QCOM_WCNSS_CTRL
 	tristate "Qualcomm WCNSS control driver"
 	depends on ARCH_QCOM || COMPILE_TEST
