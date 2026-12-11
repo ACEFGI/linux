@@ -100,7 +100,15 @@ properties:
     type: object
 
   power-domains:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: GPU GDSC (GX)
+      - description: SoC CX rail, for GPUs without a rail of their own
+
+  power-domain-names:
+    items:
+      - const: gx
+      - const: cx
 
   zap-shader:
     type: object

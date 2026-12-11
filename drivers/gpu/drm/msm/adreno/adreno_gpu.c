@@ -11,6 +11,7 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/kernel.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/mdt_loader.h>
@@ -1183,6 +1184,45 @@ int adreno_read_speedbin(struct device *dev, u32 *speedbin)
 	return nvmem_cell_read_variable_le_u32(dev, "speed_bin", speedbin);
 }
 
+/*
+ * GPUs that share the SoC's CX rail (no rail of their own) list two power
+ * domains: "gx", the GPU's GDSC, and "cx", the rail. With more than one
+ * domain the driver core attaches none, so attach both here, runtime-PM
+ * linked to the GPU device, and bind "cx" to the OPP table's required-opps:
+ * each GPU frequency then votes its CX corner while the GPU is powered, and
+ * the vote goes away when it runtime-suspends. Must run before the OPP
+ * table is added.
+ */
+static int adreno_attach_power_domains(struct device *dev)
+{
+	static const char * const gx[] = { "gx" }, * const cx[] = { "cx" };
+	const struct dev_pm_domain_attach_data gx_data = {
+		.pd_names = gx,
+		.num_pd_names = 1,
+	};
+	const struct dev_pm_domain_attach_data cx_data = {
+		.pd_names = cx,
+		.num_pd_names = 1,
+		.pd_flags = PD_FLAG_REQUIRED_OPP,
+	};
+	struct dev_pm_domain_list *list;
+	int ret;
+
+	if (of_property_match_string(dev->of_node, "power-domain-names",
+				     "cx") < 0)
+		return 0;
+
+	ret = devm_pm_domain_attach_list(dev, &gx_data, &list);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "failed to attach gx domain\n");
+
+	ret = devm_pm_domain_attach_list(dev, &cx_data, &list);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "failed to attach cx domain\n");
+
+	return 0;
+}
+
 int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 		struct adreno_gpu *adreno_gpu,
 		const struct adreno_gpu_funcs *funcs, int nr_rings)
@@ -1228,6 +1268,10 @@ int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	adreno_gpu_config.ioname = "kgsl_3d0_reg_memory";
 
 	adreno_gpu_config.nr_rings = nr_rings;
+
+	ret = adreno_attach_power_domains(dev);
+	if (ret)
+		return ret;
 
 	ret = adreno_get_pwrlevels(dev, gpu);
 	if (ret)
