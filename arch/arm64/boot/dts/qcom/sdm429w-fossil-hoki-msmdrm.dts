@@ -30,3 +30,14 @@
 &gpu {
 	status = "okay";
 };
+
+/*
+ * No video codec is used on the watch. Left enabled without a driver, venus
+ * holds back the GCC sync_state, and every GDSC that was on at boot (mdss_gdsc
+ * among them) then stays on for good. drm/msm owns the display here, so the
+ * GDSCs may power off; the simpledrm DTB keeps venus, and with it mdss_gdsc,
+ * because its scanout needs the GDSC the bootloader left on.
+ */
+&venus {
+	status = "disabled";
+};
