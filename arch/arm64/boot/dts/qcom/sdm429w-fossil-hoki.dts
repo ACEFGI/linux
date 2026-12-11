@@ -135,10 +135,6 @@
 		pinctrl-names = "default";
 	};
 
-	usb_vbus: extcon-usb-dummy {
-		compatible = "linux,extcon-usb-dummy";
-	};
-
 	vph_pwr: vph-pwr-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -708,7 +704,11 @@
 
 &usb {
 	dr_mode = "peripheral";
-	extcon = <&usb_vbus>;
+	/*
+	 * VBUS from the charger's USBIN plugin status: with no cable the
+	 * gadget disconnects and the controller powers its PHY down.
+	 */
+	extcon = <&pm660_charger>;
 	/*
 	 * The charging puck's pogo pins don't carry high-speed signalling
 	 * reliably; full speed enumerates every time.
