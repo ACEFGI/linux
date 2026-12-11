@@ -207,3 +207,37 @@
 		bias-disable;
 	};
 };
+
+/*
+ * Idle states of the SDM429 downstream lpm-levels table, entered through
+ * PSCI with the downstream state-id layout: bit 30 power down, bits 25:24
+ * the highest affinity level leaving run, bits 7:4 the L2 ("perf" cluster)
+ * mode, bits 3:0 the CPU mode. CPU power collapse is CPU mode 3; when the
+ * last CPU of the cluster goes down, L2 either stays in retention (GDHS,
+ * mode 4) or powers off with it (mode 5). Latencies are the downstream ones.
+ */
+&cpu_sleep_0 {
+	entry-latency-us = <136>;
+	exit-latency-us = <190>;
+	min-residency-us = <900>;
+};
+
+&cluster_sleep_0 {
+	entry-latency-us = <574>;
+	exit-latency-us = <305>;
+	min-residency-us = <3116>;
+};
+
+&{/cpus/domain-idle-states} {
+	cluster_ret_0: cluster-retention {
+		compatible = "domain-idle-state";
+		arm,psci-suspend-param = <0x41000043>;
+		entry-latency-us = <360>;
+		exit-latency-us = <267>;
+		min-residency-us = <966>;
+	};
+};
+
+&cluster_pd {
+	domain-idle-states = <&cluster_ret_0>, <&cluster_sleep_0>;
+};
