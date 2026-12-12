@@ -212,6 +212,18 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	if (ret)
 		return ret;
 
+	if (state->state->duplicated) {
+		ret = mdp5_pipe_drop_stale(state->state, plane,
+					   &mdp5_state->hwpipe);
+		if (ret)
+			return ret;
+
+		ret = mdp5_pipe_drop_stale(state->state, plane,
+					   &mdp5_state->r_hwpipe);
+		if (ret)
+			return ret;
+	}
+
 	if (plane_enabled(state)) {
 		unsigned int rotation;
 		const struct msm_format *format;

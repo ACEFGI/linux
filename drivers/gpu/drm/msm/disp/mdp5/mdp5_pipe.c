@@ -151,6 +151,36 @@ int mdp5_pipe_release(struct drm_atomic_state *s, struct mdp5_hw_pipe *hwpipe)
 	return 0;
 }
 
+/*
+ * A duplicated plane state names the hwpipes the plane had when it was
+ * copied, but the global state may have released them since: the state
+ * drm_atomic_helper_suspend() saves is committed again on resume, after
+ * drm_atomic_helper_disable_all() released every pipe. Drop a pipe the
+ * global state no longer assigns to @plane, so that atomic check assigns
+ * one again instead of using a pipe nobody owns (and failing to release it
+ * at the next disable).
+ */
+int mdp5_pipe_drop_stale(struct drm_atomic_state *s, struct drm_plane *plane,
+			 struct mdp5_hw_pipe **hwpipe)
+{
+	struct mdp5_global_state *state;
+
+	if (!*hwpipe)
+		return 0;
+
+	state = mdp5_get_global_state(s);
+	if (IS_ERR(state))
+		return PTR_ERR(state);
+
+	if (state->hwpipe.hwpipe_to_plane[(*hwpipe)->idx] != plane) {
+		DBG("%s: no longer assigned to plane %s", (*hwpipe)->name,
+		    plane->name);
+		*hwpipe = NULL;
+	}
+
+	return 0;
+}
+
 struct mdp5_hw_pipe *mdp5_pipe_init(struct drm_device *dev,
 		enum mdp5_pipe pipe,
 		uint32_t reg_offset, uint32_t caps)
