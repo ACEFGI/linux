@@ -242,6 +242,15 @@ struct wcn36xx {
 
 	bool		first_boot;
 
+	/*
+	 * Bluetooth state for software PTA, sent on every start when set
+	 * ("qcom,sw-pta" in the device tree).
+	 */
+	struct wcn36xx_bt_profile {
+		bool set;
+		u8 bt_enabled, bt_adv, ble_enabled, bt_a2dp, bt_sco;
+	} bt_profile;
+
 	/* IRQs */
 	int			tx_irq;
 	int			rx_irq;

@@ -367,6 +367,10 @@ enum wcn36xx_hal_host_msg_type {
 
 	WCN36XX_HAL_PRINT_REG_INFO_IND = 259,
 
+	/* Bluetooth state for the firmware's software PTA (coexistence) */
+	WCN36XX_HAL_SW_PTA_COEX_PARAMS_REQ = 364,
+	WCN36XX_HAL_SW_PTA_COEX_PARAMS_RSP = 365,
+
 	WCN36XX_HAL_MSG_MAX = WCN36XX_HAL_MSG_TYPE_MAX_ENUM_SIZE
 };
 
@@ -4666,6 +4670,21 @@ struct wcn36xx_hal_rcv_flt_pkt_set_mc_list_rsp_msg {
 };
 
 /* Packet Filtering Definitions End */
+
+/*
+ * WCN36XX_HAL_SW_PTA_COEX_PARAMS_REQ: on platforms where the Bluetooth chip
+ * shares the 2.4 GHz antenna with WLAN and air time is arbitrated by software
+ * PTA in the WLAN firmware, the host reports what Bluetooth is doing. Each
+ * field is 0 or 1. The response body is a single status byte.
+ */
+struct wcn36xx_hal_sw_pta_req_msg {
+	struct wcn36xx_hal_msg_header header;
+	u8 bt_enabled;
+	u8 bt_adv;
+	u8 ble_enabled;
+	u8 bt_a2dp;
+	u8 bt_sco;
+} __packed;
 
 struct wcn36xx_hal_set_power_params_req_msg {
 	struct wcn36xx_hal_msg_header header;

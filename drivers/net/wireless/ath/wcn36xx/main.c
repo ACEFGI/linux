@@ -252,6 +252,9 @@ static int wcn36xx_start(struct ieee80211_hw *hw)
 			wcn36xx_feat_caps_info(wcn);
 	}
 
+	if (wcn->bt_profile.set && wcn36xx_smd_sw_pta_req(wcn))
+		wcn36xx_warn("Reporting the Bluetooth state for PTA failed\n");
+
 	/* DMA channel initialization */
 	ret = wcn36xx_dxe_init(wcn);
 	if (ret) {
@@ -1626,6 +1629,20 @@ static int wcn36xx_probe(struct platform_device *pdev)
 	} else if (addr) {
 		wcn36xx_info("mac address: %pM\n", addr);
 		SET_IEEE80211_PERM_ADDR(wcn->hw, addr);
+	}
+
+	/*
+	 * With software PTA the firmware keeps the shared 2.4 GHz radio for
+	 * WLAN until the host reports Bluetooth's state: a Bluetooth LE
+	 * controller on the same antenna then gets no air time while WLAN is
+	 * up. Report Bluetooth and LE as enabled. The advertising flag is left
+	 * clear: LE works without it, and with it set the firmware delays WLAN
+	 * traffic and refuses BMPS now and then.
+	 */
+	if (of_property_read_bool(pdev->dev.of_node, "qcom,sw-pta")) {
+		wcn->bt_profile.set = true;
+		wcn->bt_profile.bt_enabled = 1;
+		wcn->bt_profile.ble_enabled = 1;
 	}
 
 	ret = wcn36xx_platform_get_resources(wcn, pdev);
