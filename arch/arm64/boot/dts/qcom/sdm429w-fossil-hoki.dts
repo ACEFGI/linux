@@ -286,12 +286,18 @@
  * so vddxo is left undescribed (dummy regulator).
  *
  * An earlier boot hard-froze while hci_qca downloaded apbtfw11.tlv; the
- * cause was L12 losing its last vote (now always-on), not BT. DMA stays
- * off to keep one variable out (flow control is RTS/CTS on gpio22/23).
+ * cause was L12 losing its last vote (now always-on), not BT. Flow
+ * control is RTS/CTS on gpio22/23.
  */
 &blsp2_uart2 {
-	/delete-property/ dmas;
-	/delete-property/ dma-names;
+	/*
+	 * qcom_hsuart: BAM DMA on blsp2_dma pipes 2 (TX) and 3 (RX), as
+	 * stock, with byte counts from the BAM's descriptor writeback.
+	 * No "wakeup" interrupt: the port stays clocked while Bluetooth is
+	 * up, as the Bluetooth driver does not yet hold it awake while the
+	 * controller may send without a wake byte.
+	 */
+	compatible = "qcom,msm-hsuart-v1.4";
 	status = "okay";
 
 	/*
