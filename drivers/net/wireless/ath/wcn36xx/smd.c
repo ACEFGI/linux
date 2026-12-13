@@ -2392,6 +2392,43 @@ out:
 	return ret;
 }
 
+int wcn36xx_smd_sw_pta_req(struct wcn36xx *wcn)
+{
+	struct wcn36xx_hal_sw_pta_req_msg msg_body;
+	const struct wcn36xx_bt_profile *p = &wcn->bt_profile;
+	u8 status;
+	int ret;
+
+	mutex_lock(&wcn->hal_mutex);
+	INIT_HAL_MSG(msg_body, WCN36XX_HAL_SW_PTA_COEX_PARAMS_REQ);
+
+	msg_body.bt_enabled = p->bt_enabled;
+	msg_body.bt_adv = p->bt_adv;
+	msg_body.ble_enabled = p->ble_enabled;
+	msg_body.bt_a2dp = p->bt_a2dp;
+	msg_body.bt_sco = p->bt_sco;
+
+	PREPARE_HAL_BUF(wcn->hal_buf, msg_body);
+
+	ret = wcn36xx_smd_send_and_wait(wcn, msg_body.header.len);
+	if (ret) {
+		wcn36xx_err("Sending hal_sw_pta_req failed\n");
+		goto out;
+	}
+	if (wcn->hal_rsp_len < sizeof(struct wcn36xx_hal_msg_header) + 1) {
+		ret = -EIO;
+		goto out;
+	}
+	status = *(u8 *)(wcn->hal_buf + sizeof(struct wcn36xx_hal_msg_header));
+	if (status) {
+		wcn36xx_err("hal_sw_pta_req response failed err=%d\n", status);
+		ret = -EIO;
+	}
+out:
+	mutex_unlock(&wcn->hal_mutex);
+	return ret;
+}
+
 int wcn36xx_smd_set_power_params(struct wcn36xx *wcn, bool ignore_dtim)
 {
 	struct wcn36xx_hal_set_power_params_req_msg msg_body;
@@ -3482,6 +3519,7 @@ int wcn36xx_smd_rsp_process(struct rpmsg_device *rpdev,
 	case WCN36XX_HAL_EXIT_IMPS_RSP:
 	case WCN36XX_HAL_UPDATE_CHANNEL_LIST_RSP:
 	case WCN36XX_HAL_ADD_BCN_FILTER_RSP:
+	case WCN36XX_HAL_SW_PTA_COEX_PARAMS_RSP:
 		memcpy(wcn->hal_buf, buf, len);
 		wcn->hal_rsp_len = len;
 		complete(&wcn->hal_rsp_compl);

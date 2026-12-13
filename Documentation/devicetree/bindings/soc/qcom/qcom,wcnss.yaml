@@ -81,6 +81,15 @@ properties:
         description:
           Names of SMEM states.
 
+      qcom,sw-pta:
+        type: boolean
+        description:
+          The board has a separate Bluetooth chip on the 2.4 GHz antenna
+          that WLAN uses, and the WLAN firmware arbitrates air time between
+          them by software PTA. The host then reports Bluetooth's state to
+          the firmware, which otherwise gives Bluetooth no air time while
+          WLAN is up.
+
     required:
       - compatible
       - interrupts
