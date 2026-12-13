@@ -75,6 +75,8 @@ struct bam_async_desc {
 	struct list_head desc_node;
 	enum dma_transfer_direction dir;
 	size_t length;
+	/* DEV_TO_MEM: bytes the BAM wrote back as transferred so far */
+	size_t written;
 	struct bam_desc_hw desc[] __counted_by(num_desc);
 };
 
@@ -835,6 +837,31 @@ static int bam_resume(struct dma_chan *chan)
 }
 
 /**
+ * bam_count_written - add up what a peripheral wrote into processed descriptors
+ * @bchan: bam dma channel
+ * @async_desc: the transaction whose next @async_desc->xfer_len descriptors,
+ *	starting at the channel's head, the BAM has processed
+ *
+ * On a peripheral-to-memory pipe the BAM writes each processed descriptor
+ * back into the descriptor FIFO with the number of bytes it actually
+ * transferred. That is less than the buffer size when the peripheral ended
+ * the transfer early (end of transfer, e.g. a UART receive timeout), and
+ * the descriptor's own size otherwise, so a transaction that fills its
+ * buffers completes with a residue of 0 as before.
+ */
+static void bam_count_written(struct bam_chan *bchan,
+			      struct bam_async_desc *async_desc)
+{
+	struct bam_desc_hw *fifo = PTR_ALIGN(bchan->fifo_virt,
+					sizeof(struct bam_desc_hw));
+	u32 i;
+
+	for (i = 0; i < async_desc->xfer_len; i++)
+		async_desc->written += le16_to_cpu(
+			fifo[(bchan->head + i) % MAX_DESCRIPTORS].size);
+}
+
+/**
  * process_channel_irqs - processes the channel interrupts
  * @bdev: bam controller
  *
@@ -869,6 +896,9 @@ static u32 process_channel_irqs(struct bam_device *bdev)
 				       P_SW_OFSTS_MASK;
 		offset /= sizeof(struct bam_desc_hw);
 
+		/* Read written-back descriptors only after the offset */
+		dma_rmb();
+
 		/* Number of bytes available to read */
 		avail = CIRC_CNT(offset, bchan->head, MAX_DESCRIPTORS + 1);
 
@@ -880,6 +910,9 @@ static u32 process_channel_irqs(struct bam_device *bdev)
 			/* Not enough data to read */
 			if (avail < async_desc->xfer_len)
 				break;
+
+			if (async_desc->dir == DMA_DEV_TO_MEM)
+				bam_count_written(bchan, async_desc);
 
 			/* manage FIFO */
 			bchan->head += async_desc->xfer_len;
@@ -895,6 +928,11 @@ static u32 process_channel_irqs(struct bam_device *bdev)
 			 * it gets restarted by the tasklet
 			 */
 			if (!async_desc->num_desc) {
+				if (async_desc->dir == DMA_DEV_TO_MEM)
+					async_desc->vd.tx_result.residue =
+						async_desc->length -
+						min(async_desc->written,
+						    async_desc->length);
 				vchan_cookie_complete(&async_desc->vd);
 			} else {
 				list_add(&async_desc->vd.node,
