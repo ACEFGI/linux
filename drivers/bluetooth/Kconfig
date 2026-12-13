@@ -486,6 +486,20 @@ config BT_VIRTIO
 	  Say Y here to compile support for HCI over Virtio into the
 	  kernel or say M to compile as a module.
 
+config BT_WCN3988
+	tristate "Qualcomm WCN3988 UART driver"
+	depends on SERIAL_DEV_BUS
+	depends on OF
+	help
+	  Bluetooth driver for the Qualcomm WCN3988 on a serdev UART, with
+	  HCI In-Band Sleep, as found on the Fossil Gen 6 (hoki) watch. It
+	  powers the chip, downloads its rampatch and NVM and restarts it
+	  after a fault. It binds "fossil,hoki-wcn3988-bt" nodes only, so it
+	  can be built next to hci_uart's Qualcomm protocol.
+
+	  Say Y here to compile it into the kernel or say M to compile it
+	  as a module (btwcn3988).
+
 config BT_NXPUART
 	tristate "NXP protocol support"
 	depends on BT_HCIUART
