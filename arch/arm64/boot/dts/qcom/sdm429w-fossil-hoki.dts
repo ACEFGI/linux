@@ -294,8 +294,12 @@
 	/delete-property/ dma-names;
 	status = "okay";
 
+	/*
+	 * Bound by btwcn3988 (its own driver for this chip); "qcom,wcn3988-bt"
+	 * here instead brings hci_qca back.
+	 */
 	bluetooth {
-		compatible = "qcom,wcn3988-bt";
+		compatible = "fossil,hoki-wcn3988-bt";
 
 		vddio-supply = <&pm660_l13>;
 		vddrf-supply = <&pm660_s5>;
