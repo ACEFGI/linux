@@ -173,6 +173,63 @@ static const struct file_operations fops_wcn36xx_firmware_feat_caps = {
 	.read = read_file_firmware_feature_caps,
 };
 
+/*
+ * Bluetooth state for the firmware's software PTA, in the form the vendor
+ * kernel's bt_profile attribute takes:
+ * "BT_ENABLED %d BT_ADV %d BLE %d A2DP %d SCO %d".
+ */
+static ssize_t read_file_bt_profile(struct file *file, char __user *user_buf,
+				    size_t count, loff_t *ppos)
+{
+	struct wcn36xx *wcn = file->private_data;
+	const struct wcn36xx_bt_profile *p = &wcn->bt_profile;
+	char buf[64];
+	int len;
+
+	len = scnprintf(buf, sizeof(buf),
+			"BT_ENABLED %u BT_ADV %u BLE %u A2DP %u SCO %u\n",
+			p->bt_enabled, p->bt_adv, p->ble_enabled, p->bt_a2dp,
+			p->bt_sco);
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static ssize_t write_file_bt_profile(struct file *file,
+				     const char __user *user_buf,
+				     size_t count, loff_t *ppos)
+{
+	struct wcn36xx *wcn = file->private_data;
+	struct wcn36xx_bt_profile p = { .set = true };
+	unsigned int v[5];
+	char buf[64] = {};
+	int i, ret;
+
+	if (copy_from_user(buf, user_buf, min(count, sizeof(buf) - 1)))
+		return -EFAULT;
+
+	if (sscanf(buf, "BT_ENABLED %u BT_ADV %u BLE %u A2DP %u SCO %u",
+		   &v[0], &v[1], &v[2], &v[3], &v[4]) != 5)
+		return -EINVAL;
+	for (i = 0; i < 5; i++)
+		if (v[i] > 1)
+			return -EINVAL;
+
+	p.bt_enabled = v[0];
+	p.bt_adv = v[1];
+	p.ble_enabled = v[2];
+	p.bt_a2dp = v[3];
+	p.bt_sco = v[4];
+	wcn->bt_profile = p;
+
+	ret = wcn36xx_smd_sw_pta_req(wcn);
+	return ret ? ret : count;
+}
+
+static const struct file_operations fops_wcn36xx_bt_profile = {
+	.open = simple_open,
+	.read = read_file_bt_profile,
+	.write = write_file_bt_profile,
+};
+
 #define ADD_FILE(name, mode, fop, priv_data)		\
 	do {							\
 		struct dentry *d;				\
@@ -202,6 +259,7 @@ void wcn36xx_debugfs_init(struct wcn36xx *wcn)
 	ADD_FILE(dump, 0200, &fops_wcn36xx_dump, wcn);
 	ADD_FILE(firmware_feat_caps, 0200,
 		 &fops_wcn36xx_firmware_feat_caps, wcn);
+	ADD_FILE(bt_profile, 0600, &fops_wcn36xx_bt_profile, wcn);
 }
 
 void wcn36xx_debugfs_exit(struct wcn36xx *wcn)
