@@ -766,6 +766,15 @@
 	status = "okay";
 };
 
+/*
+ * The WCN3988 Bluetooth chip shares the antenna with WLAN, and the Pronto
+ * firmware gives it air time only once told Bluetooth is on (the vendor DT
+ * sets the same with qcom,sw_pta).
+ */
+&wcnss_wifi {
+	qcom,sw-pta;
+};
+
 &xo_board {
 	clock-frequency = <19200000>;
 };
