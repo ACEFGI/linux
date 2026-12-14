@@ -913,6 +913,31 @@ config SERIAL_MSM_CONSOLE
 	select SERIAL_CORE_CONSOLE
 	select SERIAL_EARLYCON
 
+config SERIAL_QCOM_HSUART
+	tristate "Qualcomm UART-DM high-speed serdev port"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on HAS_IOMEM
+	select SERIAL_CORE
+	help
+	  A UART-DM v1.4 driver for a high-speed port with a serdev
+	  peripheral, such as a Bluetooth controller at 3.2 Mbaud. It
+	  receives and transmits on BAM DMA, with the receive byte counts
+	  taken from the BAM. Ports bind to it with the
+	  "qcom,msm-hsuart-v1.4" compatible; consoles stay on msm_serial.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called qcom_hsuart.
+
+config SERIAL_QCOM_HSUART_DMA
+	bool "Start qcom_hsuart ports on BAM DMA"
+	depends on SERIAL_QCOM_HSUART
+	default y
+	help
+	  Ports with DMA channels run on BAM DMA unless the use_dma module
+	  parameter says otherwise. Say N to start them in programmed I/O,
+	  which is limited to slow rates (the pio_max_baud module
+	  parameter, 115200 by default).
+
 config SERIAL_QCOM_GENI
 	tristate "Qualcomm on-chip GENI based serial port support"
 	depends on ARCH_QCOM || COMPILE_TEST
