@@ -21,14 +21,29 @@
  * out of the RX FIFO by the hardware and only counted. Automatic RFR (our
  * RTS) stops the peer before the RX FIFO overflows.
  *
+ * The clocks are runtime PM's. By default the serial core's power state
+ * holds the port up from open to close. A port given a wake interrupt on
+ * its RX line ("wakeup") instead sleeps between bursts, as the downstream
+ * msm_serial_hs did: when idle it masks its interrupts, stops DMA, turns
+ * its clocks off, moves its pins to the "sleep" state and arms the wake
+ * interrupt. The byte that wakes it is lost; "qcom,rx-wakeup-char" names
+ * one to insert in its place (0xfd, the WAKE_IND of Qualcomm's HCI in-band
+ * sleep). It stays awake while it has data to transmit and while anyone
+ * holds a runtime PM reference on it, which is how a client keeps it
+ * awake while its peer may send without a wake byte in front. It ignores
+ * its children, so an open serdev controller does not keep it awake.
+ *
  * Register programming, baud selection and the transmit path are derived
  * from msm_serial.c:
  *   Copyright (C) 2007 Google, Inc.
  *   Author: Robert Love <rlove@google.com>
  *   Copyright (c) 2011, Code Aurora Forum. All rights reserved.
  * The UART-DM v1.4 register fields for BAM mode, single-character mode and
- * for keeping break and error characters out of the RX FIFO are from the
- * downstream msm_serial_hs driver of the Qualcomm msm-4.9 kernel:
+ * for keeping break and error characters out of the RX FIFO, and the sleep
+ * model (clock votes from the client, RX wake interrupt, character
+ * injection), are from the downstream msm_serial_hs driver of the Qualcomm
+ * msm-4.9 kernel:
+ *   Copyright (c) 2008 Google Inc.
  *   Copyright (c) 2007-2009, 2012-2018, The Linux Foundation.
  *   All rights reserved.
  */
@@ -42,10 +57,14 @@
 #include <linux/idr.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/irq.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
+#include <linux/pm_wakeup.h>
 #include <linux/scatterlist.h>
 #include <linux/sched/clock.h>
 #include <linux/seq_file.h>
@@ -127,6 +146,9 @@
 #define UARTDM_NCF_TX			0x0040
 #define UARTDM_TXFS			0x004c
 #define UARTDM_RXFS			0x0050
+#define UARTDM_RXFS_BUF_SHIFT		7
+#define UARTDM_RXFS_BUF_MASK		0x7
+#define UARTDM_RXFS_FIFO_MASK		0x7f
 #define UARTDM_TF			0x0070
 #define UARTDM_RF			0x0070
 #define UARTDM_BCR			0x00c8
@@ -149,6 +171,8 @@
 #define HS_FIFO_WORDS			64
 #define HS_RX_BATCH			64
 #define HSUART_NR			4
+/* Idle time before a port that sleeps between bursts suspends */
+#define HS_AUTOSUSPEND_MS		100
 /* Interrupts in a row that move no data before the port is masked */
 #define HS_STORM_IRQS			10000
 
@@ -219,6 +243,10 @@ struct hsuart_stats {
 	u64	storms;
 	u64	pipe_ready;	/* BAM interface started after its pipe was seen enabled */
 	u64	pipe_not_ready;	/* BAM interface left off: pipe not enabled */
+	u64	rpm_suspends;
+	u64	rpm_resumes;
+	u64	rpm_busy;	/* suspends refused: data in flight */
+	u64	wakes;		/* wake interrupts taken */
 };
 
 struct hsuart {
@@ -251,11 +279,27 @@ struct hsuart {
 	bool			tx_bam_on;	/* the UART's TX BAM interface is started */
 	bool			pipe_logged;
 	unsigned int		idle_irqs;	/* interrupts in a row without data */
-	bool			clk_on;
+	dma_cookie_t		rx_cookie[HS_RX_DESCS];
 	u32			bcr_reset;	/* BCR as found, for PIO */
 	bool			bcr_saved;
 	void __iomem		*bam_base;	/* pipe checks and debugfs */
 	u32			bam_pipe[2];	/* TX, RX */
+
+	/* Runtime PM; under the port lock where atomic paths read them */
+	bool			suspended;	/* clocks off: registers unreachable */
+	bool			open;		/* from startup to shutdown */
+	bool			configured;	/* line settings saved by set_termios */
+	bool			pm_held;	/* reference for the serial core's power state */
+	bool			idle_sleep;	/* sleeps between bursts (has a wake IRQ) */
+	bool			tx_pm_ref;	/* idle_sleep: reference for queued TX */
+
+	int			wake_irq;
+	struct mutex		wake_lock;	/* wake_armed and the wake IRQ's enable state */
+	bool			wake_armed;
+	bool			wake_irq_wake;	/* enable_irq_wake() for system sleep */
+	bool			wake_pending;	/* woken during system sleep */
+	bool			inject_rx;
+	u8			rx_wakeup_char;
 
 	struct hsuart_stats	st;
 	struct dentry		*debugfs;
@@ -342,6 +386,7 @@ static unsigned int hsuart_drain_rx(struct hsuart *hs, unsigned int budget)
 		hs->st.rx_bytes += total;
 		hs->st.rx_max_batch = max_t(u32, hs->st.rx_max_batch, total);
 		hs->dmrx_left -= min(hs->dmrx_left, total);
+		pm_runtime_mark_last_busy(port->dev);
 		tty_flip_buffer_push(tport);
 	}
 	return total;
@@ -404,6 +449,20 @@ static void hsuart_reset_dm_count(struct uart_port *port, int count)
 	hs_read(port, UARTDM_NCF_TX);
 }
 
+/* idle_sleep: drop the transmit reference once nothing is left to send */
+static void hsuart_tx_pm_idle(struct hsuart *hs)
+	__must_hold(&hs->port.lock)
+{
+	if (!hs->tx_pm_ref || hs->tx_dma_count ||
+	    !kfifo_is_empty(&hs->port.state->port.xmit_fifo))
+		return;
+
+	/* The last bytes may still be shifting out: suspend checks TX_EMPTY */
+	hs->tx_pm_ref = false;
+	pm_runtime_mark_last_busy(hs->port.dev);
+	pm_runtime_put_autosuspend(hs->port.dev);
+}
+
 static void hsuart_stop_tx(struct uart_port *port)
 {
 	struct hsuart *hs = to_hsuart(port);
@@ -413,7 +472,8 @@ static void hsuart_stop_tx(struct uart_port *port)
 		return;
 
 	hs->imr &= ~HS_IMR_TXLEV;
-	hs_write(port, hs->imr, HS_IMR);
+	if (!hs->suspended)
+		hs_write(port, hs->imr, HS_IMR);
 }
 
 static void hsuart_handle_tx(struct uart_port *port)
@@ -433,6 +493,7 @@ static void hsuart_handle_tx(struct uart_port *port)
 
 	if (kfifo_is_empty(&tport->xmit_fifo) || uart_tx_stopped(port)) {
 		hsuart_stop_tx(port);
+		hsuart_tx_pm_idle(to_hsuart(port));
 		return;
 	}
 
@@ -453,8 +514,10 @@ static void hsuart_handle_tx(struct uart_port *port)
 		done += n;
 	}
 
-	if (kfifo_is_empty(&tport->xmit_fifo))
+	if (kfifo_is_empty(&tport->xmit_fifo)) {
 		hsuart_stop_tx(port);
+		hsuart_tx_pm_idle(to_hsuart(port));
+	}
 
 	if (kfifo_len(&tport->xmit_fifo) < WAKEUP_CHARS)
 		uart_write_wakeup(port);
@@ -469,6 +532,7 @@ static struct device *hsuart_dma_dev(struct dma_chan *chan)
 
 static void hsuart_rx_dma_done(void *arg, const struct dmaengine_result *res);
 static void hsuart_write_rfr(struct hsuart *hs);
+static bool hsuart_disarm_wake(struct hsuart *hs);
 
 /* Queue receive buffer @idx; the caller issues pending transfers */
 static int hsuart_rx_queue(struct hsuart *hs, unsigned int idx)
@@ -483,7 +547,8 @@ static int hsuart_rx_queue(struct hsuart *hs, unsigned int idx)
 
 	desc->callback_result = hsuart_rx_dma_done;
 	desc->callback_param = &hs->rx_slot[idx];
-	return dma_submit_error(dmaengine_submit(desc));
+	hs->rx_cookie[idx] = dmaengine_submit(desc);
+	return dma_submit_error(hs->rx_cookie[idx]);
 }
 
 static void hsuart_rx_dma_done(void *arg, const struct dmaengine_result *res)
@@ -519,6 +584,7 @@ static void hsuart_rx_dma_done(void *arg, const struct dmaengine_result *res)
 		tty_insert_flip_string(tport, buf, n);
 		port->icount.rx += n;
 		hs->st.rx_bytes += n;
+		pm_runtime_mark_last_busy(port->dev);
 	}
 	dma_sync_single_for_device(dmadev, phys, HS_RX_DESC_SIZE,
 				   DMA_FROM_DEVICE);
@@ -708,6 +774,7 @@ static void hsuart_tx_dma_done(void *arg, const struct dmaengine_result *res)
 		uart_write_wakeup(port);
 
 	hsuart_tx_dma_start(hs);
+	hsuart_tx_pm_idle(hs);
 	hs->st.cb_ns += local_clock() - t0;
 out:
 	uart_port_unlock_irqrestore(port, flags);
@@ -730,7 +797,8 @@ static void hsuart_dma_stop(struct hsuart *hs)
 	uart_port_lock_irqsave(port, &flags);
 	hs->rx_dma_on = false;
 	hs->tx_bam_on = false;
-	hs_write(port, 0, UARTDM_DMEN);
+	if (!hs->suspended)
+		hs_write(port, 0, UARTDM_DMEN);
 	uart_port_unlock_irqrestore(port, flags);
 
 	dmaengine_terminate_sync(hs->rx_chan);
@@ -837,6 +905,11 @@ static irqreturn_t hsuart_irq(int irq, void *dev_id)
 	u32 moved;
 
 	uart_port_lock(port);
+	if (hs->suspended) {
+		uart_port_unlock(port);
+		return IRQ_NONE;
+	}
+
 	misr = hs_read(port, HS_MISR);
 	hs_write(port, 0, HS_IMR);
 
@@ -884,8 +957,12 @@ static irqreturn_t hsuart_irq(int irq, void *dev_id)
 
 static unsigned int hsuart_tx_empty(struct uart_port *port)
 {
-	if (to_hsuart(port)->tx_dma_count)
+	struct hsuart *hs = to_hsuart(port);
+
+	if (hs->tx_dma_count)
 		return 0;
+	if (hs->suspended)
+		return TIOCSER_TEMT;
 	return (hs_read(port, HS_SR) & HS_SR_TX_EMPTY) ? TIOCSER_TEMT : 0;
 }
 
@@ -893,8 +970,19 @@ static void hsuart_start_tx(struct uart_port *port)
 {
 	struct hsuart *hs = to_hsuart(port);
 
+	/* Keep a sleeping port awake until the FIFO is sent; wake it if needed */
+	if (hs->idle_sleep && !hs->tx_pm_ref) {
+		hs->tx_pm_ref = true;
+		pm_runtime_get(port->dev);
+	}
+
+	/* Runtime resume starts the transmitter */
+	if (hs->suspended)
+		return;
+
 	if (hs->dma) {
 		hsuart_tx_dma_start(hs);
+		hsuart_tx_pm_idle(hs);
 		return;
 	}
 
@@ -907,7 +995,8 @@ static void hsuart_stop_rx(struct uart_port *port)
 	struct hsuart *hs = to_hsuart(port);
 
 	hs->imr &= ~(HS_IMR_RXLEV | HS_IMR_RXSTALE);
-	hs_write(port, hs->imr, HS_IMR);
+	if (!hs->suspended)
+		hs_write(port, hs->imr, HS_IMR);
 	/* DMA receive stops at shutdown, which follows */
 }
 
@@ -939,7 +1028,8 @@ static void hsuart_set_mctrl(struct uart_port *port, unsigned int mctrl)
 	struct hsuart *hs = to_hsuart(port);
 
 	hs->rts = !!(mctrl & TIOCM_RTS);
-	if (WARN_ON_ONCE(!hs->clk_on))
+	/* A suspended port applies RFR when it resumes */
+	if (hs->suspended)
 		return;
 	/* On DMA, RFR follows once the receiver runs (hsuart_rx_dma_begin) */
 	if (!hs->dma || hs->rx_dma_on)
@@ -948,6 +1038,8 @@ static void hsuart_set_mctrl(struct uart_port *port, unsigned int mctrl)
 
 static void hsuart_break_ctl(struct uart_port *port, int break_ctl)
 {
+	if (to_hsuart(port)->suspended)
+		return;
 	hs_write(port, break_ctl ? HS_CR_CMD_START_BREAK :
 		 HS_CR_CMD_STOP_BREAK, HS_CR);
 }
@@ -1092,6 +1184,11 @@ static void hsuart_set_termios(struct uart_port *port, struct ktermios *termios,
 	unsigned int baud, rxstale;
 	u32 mr2 = 0;
 
+	if (pm_runtime_resume_and_get(port->dev) < 0) {
+		dev_err(port->dev, "not resumed for set_termios\n");
+		return;
+	}
+
 	/* Line settings change only with the receiver and transmitter reset */
 	if (hs->dma)
 		hsuart_dma_stop(hs);
@@ -1150,6 +1247,7 @@ static void hsuart_set_termios(struct uart_port *port, struct ktermios *termios,
 		  (HS_IPR_STALE_TIMEOUT_MSB & (rxstale << 2));
 	hs->mr2 = mr2;
 	hs->crtscts = !!(termios->c_cflag & CRTSCTS);
+	hs->configured = true;
 	port->read_status_mask = 0;
 	uart_update_timeout(port, termios->c_cflag, baud);
 
@@ -1159,14 +1257,21 @@ static void hsuart_set_termios(struct uart_port *port, struct ktermios *termios,
 		hsuart_tx_dma_start(hs);
 	}
 	uart_port_unlock_irqrestore(port, flags);
+
+	pm_runtime_mark_last_busy(port->dev);
+	pm_runtime_put_autosuspend(port->dev);
 }
 
 static int hsuart_startup(struct uart_port *port)
 {
 	struct hsuart *hs = to_hsuart(port);
 	unsigned long flags;
+	int ret;
 
-	/* The serial core has run hsuart_pm(UART_PM_STATE_ON): clocks are on */
+	ret = pm_runtime_resume_and_get(port->dev);
+	if (ret < 0)
+		return ret;
+
 	if (!hs->bcr_saved) {
 		hs->bcr_reset = hs_read(port, UARTDM_BCR);
 		hs->bcr_saved = true;
@@ -1178,12 +1283,17 @@ static int hsuart_startup(struct uart_port *port)
 		hsuart_dma_request(hs);
 
 	uart_port_lock_irqsave(port, &flags);
+	hs->open = true;
+	hs->configured = false;
 	hs->imr = 0;
 	hs_write(port, 0, HS_IMR);
 	uart_port_unlock_irqrestore(port, flags);
 
 	enable_irq(port->irq);
 	dev_dbg(port->dev, "open, %s\n", hs->dma ? "DMA" : "PIO");
+
+	pm_runtime_mark_last_busy(port->dev);
+	pm_runtime_put_autosuspend(port->dev);
 	return 0;
 }
 
@@ -1191,10 +1301,21 @@ static void hsuart_shutdown(struct uart_port *port)
 {
 	struct hsuart *hs = to_hsuart(port);
 	unsigned long flags;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(port->dev);
+	if (ret < 0)
+		dev_err(port->dev, "not resumed for shutdown: %d\n", ret);
 
 	uart_port_lock_irqsave(port, &flags);
+	hs->open = false;
 	hs->imr = 0;
-	hs_write(port, 0, HS_IMR);
+	if (!hs->suspended)
+		hs_write(port, 0, HS_IMR);
+	if (hs->tx_pm_ref) {
+		hs->tx_pm_ref = false;
+		pm_runtime_put_noidle(port->dev);
+	}
 	uart_port_unlock_irqrestore(port, flags);
 
 	if (hs->dma) {
@@ -1203,12 +1324,19 @@ static void hsuart_shutdown(struct uart_port *port)
 	}
 
 	disable_irq(port->irq);
+	hsuart_disarm_wake(hs);
+
+	if (ret >= 0) {
+		pm_runtime_mark_last_busy(port->dev);
+		pm_runtime_put_autosuspend(port->dev);
+	}
 }
 
 /*
  * The serial core powers the port up around every register access it
- * makes: open, and set_mctrl() when the port is registered. Registers
- * read or written with the clocks off hang the bus.
+ * makes: open, and set_mctrl() when the port is registered. By default
+ * that holds the clocks on until close. A port that sleeps between bursts
+ * only wakes here; its register accesses hold their own references.
  */
 static void hsuart_pm(struct uart_port *port, unsigned int state,
 		      unsigned int oldstate)
@@ -1216,21 +1344,24 @@ static void hsuart_pm(struct uart_port *port, unsigned int state,
 	struct hsuart *hs = to_hsuart(port);
 	bool on = state == UART_PM_STATE_ON;
 
-	if (on == hs->clk_on)
+	if (on == hs->pm_held)
 		return;
 
 	if (on) {
-		if (clk_prepare_enable(hs->iface_clk))
-			return;
-		if (clk_prepare_enable(hs->core_clk)) {
-			clk_disable_unprepare(hs->iface_clk);
+		if (pm_runtime_resume_and_get(port->dev) < 0) {
+			dev_err(port->dev, "not resumed\n");
 			return;
 		}
+		hs->pm_held = true;
+		if (hs->idle_sleep) {
+			hs->pm_held = false;
+			pm_runtime_mark_last_busy(port->dev);
+			pm_runtime_put_autosuspend(port->dev);
+		}
 	} else {
-		clk_disable_unprepare(hs->core_clk);
-		clk_disable_unprepare(hs->iface_clk);
+		hs->pm_held = false;
+		pm_runtime_put(port->dev);
 	}
-	hs->clk_on = on;
 }
 
 static const char *hsuart_type(struct uart_port *port)
@@ -1281,6 +1412,269 @@ static const struct uart_ops hsuart_ops = {
 	.verify_port	= hsuart_verify_port,
 };
 
+/* ---- sleep between bursts: wake interrupt and runtime PM ---- */
+
+static void hsuart_arm_wake(struct hsuart *hs)
+{
+	if (hs->wake_irq <= 0)
+		return;
+
+	mutex_lock(&hs->wake_lock);
+	if (!hs->wake_armed) {
+		/* enable_irq() clears an edge latched while the line was masked */
+		enable_irq(hs->wake_irq);
+		hs->wake_armed = true;
+	}
+	mutex_unlock(&hs->wake_lock);
+}
+
+/* Returns whether the wake interrupt was armed */
+static bool hsuart_disarm_wake(struct hsuart *hs)
+{
+	bool was_armed;
+
+	if (hs->wake_irq <= 0)
+		return false;
+
+	mutex_lock(&hs->wake_lock);
+	was_armed = hs->wake_armed;
+	if (was_armed) {
+		/* nosync: this also runs in the wake interrupt's own thread */
+		disable_irq_nosync(hs->wake_irq);
+		hs->wake_armed = false;
+	}
+	mutex_unlock(&hs->wake_lock);
+
+	return was_armed;
+}
+
+/* The byte that woke the port was not received: put its stand-in in */
+static void hsuart_wake_inject(struct hsuart *hs)
+{
+	struct uart_port *port = &hs->port;
+	unsigned long flags;
+	bool inject = false;
+
+	uart_port_lock_irqsave(port, &flags);
+	hs->st.wakes++;
+	if (hs->open && hs->inject_rx) {
+		tty_insert_flip_char(&port->state->port, hs->rx_wakeup_char,
+				     TTY_NORMAL);
+		inject = true;
+	}
+	uart_port_unlock_irqrestore(port, flags);
+
+	if (inject)
+		tty_flip_buffer_push(&port->state->port);
+
+	dev_dbg(port->dev, "RX wakeup%s\n", inject ? ", injected" : "");
+}
+
+static irqreturn_t hsuart_wake_thread(int irq, void *data)
+{
+	struct hsuart *hs = data;
+	struct device *dev = hs->port.dev;
+
+	if (!hsuart_disarm_wake(hs))
+		return IRQ_NONE;
+
+	pm_wakeup_event(dev, 0);
+
+	/*
+	 * A wake that ends system sleep is handled while runtime PM is still
+	 * disabled (the interrupt is replayed before the device's early
+	 * resume). Leave it to hsuart_system_resume(), or the port would stay
+	 * suspended with its wake interrupt disarmed and the peer unheard.
+	 */
+	if (pm_runtime_resume_and_get(dev) < 0) {
+		WRITE_ONCE(hs->wake_pending, true);
+		return IRQ_HANDLED;
+	}
+
+	hsuart_wake_inject(hs);
+	pm_runtime_mark_last_busy(dev);
+	pm_runtime_put_autosuspend(dev);
+
+	return IRQ_HANDLED;
+}
+
+/* Data still in flight in either direction; under the port lock, clocks on */
+static bool hsuart_busy(struct hsuart *hs)
+{
+	struct uart_port *port = &hs->port;
+	unsigned int i;
+	u32 sr, rxfs;
+
+	if (hs->tx_pm_ref || port->x_char || hs->tx_dma_count)
+		return true;
+
+	sr = hs_read(port, HS_SR);
+	if (!(sr & HS_SR_TX_EMPTY) || (sr & HS_SR_RX_READY))
+		return true;
+
+	rxfs = hs_read(port, UARTDM_RXFS);
+	if ((rxfs & UARTDM_RXFS_FIFO_MASK) ||
+	    ((rxfs >> UARTDM_RXFS_BUF_SHIFT) & UARTDM_RXFS_BUF_MASK))
+		return true;
+
+	/* A filled receive buffer whose callback has not run yet */
+	if (hs->dma && hs->rx_dma_on)
+		for (i = 0; i < HS_RX_DESCS; i++)
+			if (dmaengine_tx_status(hs->rx_chan, hs->rx_cookie[i],
+						NULL) == DMA_COMPLETE)
+				return true;
+
+	return false;
+}
+
+static int hsuart_runtime_suspend(struct device *dev)
+{
+	struct hsuart *hs = dev_get_drvdata(dev);
+	struct uart_port *port = &hs->port;
+	unsigned long flags;
+	bool open, dma;
+
+	uart_port_lock_irqsave(port, &flags);
+	open = hs->open;
+	dma = open && hs->dma;
+	if (open) {
+		if (hsuart_busy(hs)) {
+			hs->st.rpm_busy++;
+			uart_port_unlock_irqrestore(port, flags);
+			pm_runtime_mark_last_busy(dev);
+			return -EBUSY;
+		}
+
+		hs_write(port, 0, HS_IMR);
+		if (dma) {
+			hs->rx_dma_on = false;
+			hs->tx_bam_on = false;
+			hs_write(port, 0, UARTDM_DMEN);
+		}
+	}
+	hs->suspended = true;
+	hs->st.rpm_suspends++;
+	uart_port_unlock_irqrestore(port, flags);
+
+	if (dma) {
+		dmaengine_terminate_sync(hs->rx_chan);
+		dmaengine_terminate_sync(hs->tx_chan);
+	}
+
+	/*
+	 * Sleep pins, if the board has them: RFR asserted so the peer may
+	 * send its wake byte, RX a GPIO for the wake interrupt.
+	 */
+	pinctrl_pm_select_sleep_state(dev);
+	clk_disable_unprepare(hs->core_clk);
+	clk_disable_unprepare(hs->iface_clk);
+
+	if (open)
+		hsuart_arm_wake(hs);
+
+	dev_dbg(dev, "suspended\n");
+	return 0;
+}
+
+static int hsuart_runtime_resume(struct device *dev)
+{
+	struct hsuart *hs = dev_get_drvdata(dev);
+	struct uart_port *port = &hs->port;
+	unsigned long flags;
+	int ret;
+
+	hsuart_disarm_wake(hs);
+
+	ret = clk_prepare_enable(hs->iface_clk);
+	if (ret)
+		goto err_arm;
+	ret = clk_prepare_enable(hs->core_clk);
+	if (ret)
+		goto err_iface;
+	pinctrl_pm_select_default_state(dev);
+
+	uart_port_lock_irqsave(port, &flags);
+	hs->suspended = false;
+	hs->st.rpm_resumes++;
+	/* Registers are not trusted across a clock-off: program them again */
+	if (hs->open && hs->configured) {
+		hsuart_hw_setup(hs);
+		if (hs->dma) {
+			hsuart_rx_dma_begin(hs);
+			hsuart_tx_dma_start(hs);
+		} else if (hs->tx_pm_ref) {
+			hs->imr |= HS_IMR_TXLEV;
+			hs_write(port, hs->imr, HS_IMR);
+		}
+	}
+	uart_port_unlock_irqrestore(port, flags);
+
+	dev_dbg(dev, "resumed\n");
+	return 0;
+
+err_iface:
+	clk_disable_unprepare(hs->iface_clk);
+err_arm:
+	if (hs->open)
+		hsuart_arm_wake(hs);
+	return ret;
+}
+
+/* Only a port that sleeps between bursts takes part in system sleep */
+static int hsuart_system_suspend(struct device *dev)
+{
+	struct hsuart *hs = dev_get_drvdata(dev);
+	int ret;
+
+	if (!hs->idle_sleep)
+		return 0;
+
+	WRITE_ONCE(hs->wake_pending, false);
+	ret = pm_runtime_force_suspend(dev);
+	if (ret)
+		return ret;
+
+	if (device_may_wakeup(dev))
+		hs->wake_irq_wake = !enable_irq_wake(hs->wake_irq);
+
+	return 0;
+}
+
+static int hsuart_system_resume(struct device *dev)
+{
+	struct hsuart *hs = dev_get_drvdata(dev);
+	int ret;
+
+	if (!hs->idle_sleep)
+		return 0;
+
+	if (hs->wake_irq_wake) {
+		disable_irq_wake(hs->wake_irq);
+		hs->wake_irq_wake = false;
+	}
+
+	ret = pm_runtime_force_resume(dev);
+	if (ret)
+		return ret;
+
+	/* The wake that ended system sleep: bring the port up for it now */
+	if (READ_ONCE(hs->wake_pending)) {
+		WRITE_ONCE(hs->wake_pending, false);
+		if (pm_runtime_resume_and_get(dev) >= 0) {
+			hsuart_wake_inject(hs);
+			pm_runtime_mark_last_busy(dev);
+			pm_runtime_put_autosuspend(dev);
+		}
+	}
+
+	return 0;
+}
+
+static const struct dev_pm_ops hsuart_pm_ops = {
+	RUNTIME_PM_OPS(hsuart_runtime_suspend, hsuart_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(hsuart_system_suspend, hsuart_system_resume)
+};
+
 /* ---- debugfs ---- */
 
 static int hsuart_stats_show(struct seq_file *s, void *unused)
@@ -1310,6 +1704,9 @@ static int hsuart_stats_show(struct seq_file *s, void *unused)
 		   st.tx_dma_bufs, st.tx_bytes, st.cb_ns);
 	seq_printf(s, "pipe_ready %llu\npipe_not_ready %llu\nstorms %llu\n",
 		   st.pipe_ready, st.pipe_not_ready, st.storms);
+	seq_printf(s, "idle_sleep %d\nsuspended %d\nrpm_suspends %llu\nrpm_resumes %llu\nrpm_busy %llu\nwakes %llu\n",
+		   hs->idle_sleep, hs->suspended, st.rpm_suspends,
+		   st.rpm_resumes, st.rpm_busy, st.wakes);
 	seq_printf(s, "brk %u\noverrun %u\nframe %u\n", port->icount.brk,
 		   port->icount.overrun, port->icount.frame);
 	return 0;
@@ -1338,6 +1735,11 @@ static int hsuart_regs_show(struct seq_file *s, void *unused)
 	}
 
 	uart_port_lock_irqsave(port, &flags);
+	if (hs->suspended) {
+		uart_port_unlock_irqrestore(port, flags);
+		seq_puts(s, "suspended\n");
+		return 0;
+	}
 	for (i = 0; i < ARRAY_SIZE(regs); i++)
 		seq_printf(s, "%-5s 0x%08x\n", regs[i].name,
 			   hs_read(port, regs[i].off));
@@ -1409,6 +1811,7 @@ static int hsuart_probe(struct platform_device *pdev)
 	struct resource *res;
 	struct hsuart *hs;
 	int ret, line;
+	u32 val;
 
 	hs = devm_kzalloc(dev, sizeof(*hs), GFP_KERNEL);
 	if (!hs)
@@ -1425,12 +1828,26 @@ static int hsuart_probe(struct platform_device *pdev)
 	if (port->irq < 0)
 		return port->irq;
 
+	hs->wake_irq = platform_get_irq_byname_optional(pdev, "wakeup");
+	if (hs->wake_irq == -EPROBE_DEFER)
+		return hs->wake_irq;
+
 	hs->core_clk = devm_clk_get(dev, "core");
 	if (IS_ERR(hs->core_clk))
 		return dev_err_probe(dev, PTR_ERR(hs->core_clk), "core clock\n");
 	hs->iface_clk = devm_clk_get(dev, "iface");
 	if (IS_ERR(hs->iface_clk))
 		return dev_err_probe(dev, PTR_ERR(hs->iface_clk), "iface clock\n");
+
+	if (!of_property_read_u32(dev->of_node, "qcom,rx-wakeup-char", &val)) {
+		if (val > 0xff)
+			return dev_err_probe(dev, -EINVAL, "qcom,rx-wakeup-char\n");
+		hs->inject_rx = true;
+		hs->rx_wakeup_char = val;
+	}
+
+	mutex_init(&hs->wake_lock);
+	hs->suspended = true;
 
 	port->iotype = UPIO_MEM32;
 	port->type = PORT_MSM;
@@ -1444,7 +1861,29 @@ static int hsuart_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	if (hs->wake_irq > 0) {
+		/* Mask at once on disable: no edge from normal RX may pend */
+		irq_set_status_flags(hs->wake_irq, IRQ_DISABLE_UNLAZY);
+		ret = devm_request_threaded_irq(dev, hs->wake_irq, NULL,
+						hsuart_wake_thread,
+						IRQF_ONESHOT | IRQF_NO_AUTOEN,
+						"hsuart-wakeup", hs);
+		if (ret)
+			return ret;
+		device_init_wakeup(dev, true);
+		hs->idle_sleep = true;
+	}
+
 	platform_set_drvdata(pdev, hs);
+
+	/* The port starts suspended, clocks off */
+	pinctrl_pm_select_sleep_state(dev);
+	pm_runtime_set_autosuspend_delay(dev, HS_AUTOSUSPEND_MS);
+	pm_runtime_use_autosuspend(dev);
+	pm_suspend_ignore_children(dev, true);
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return ret;
 
 	line = ida_alloc_max(&hsuart_ida, HSUART_NR - 1, GFP_KERNEL);
 	if (line < 0)
@@ -1459,8 +1898,9 @@ static int hsuart_probe(struct platform_device *pdev)
 
 	hsuart_map_bam(hs);
 	hsuart_debugfs_init(hs);
-	dev_info(dev, "ttyHS%d%s\n", line,
-		 hs->bam_base ? ", BAM DMA" : ", single-character PIO");
+	dev_info(dev, "ttyHS%d%s%s\n", line,
+		 hs->bam_base ? ", BAM DMA" : ", PIO",
+		 hs->idle_sleep ? ", sleeps between bursts" : "");
 	return 0;
 }
 
@@ -1473,6 +1913,8 @@ static void hsuart_remove(struct platform_device *pdev)
 	if (hs->bam_base)
 		iounmap(hs->bam_base);
 	ida_free(&hsuart_ida, hs->port.line);
+	if (hs->idle_sleep)
+		device_init_wakeup(&pdev->dev, false);
 }
 
 static const struct of_device_id hsuart_of_match[] = {
@@ -1487,6 +1929,7 @@ static struct platform_driver hsuart_platform_driver = {
 	.driver = {
 		.name = "qcom-hsuart",
 		.of_match_table = hsuart_of_match,
+		.pm = pm_ptr(&hsuart_pm_ops),
 	},
 };
 
