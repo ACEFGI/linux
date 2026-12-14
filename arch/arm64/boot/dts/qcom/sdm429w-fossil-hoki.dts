@@ -7,6 +7,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/gpio-keys.h>
 #include <dt-bindings/input/qcom,spmi-haptics.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include "sdm429w.dtsi"
 #include "pm660.dtsi"
 
@@ -182,6 +183,10 @@
 	status = "okay";
 };
 
+&apr {
+	status = "okay";
+};
+
 /*
  * BG co-processor (QCC1110) bgcom link: stock spi_3 (BLSP1 QUP3, gpio8-11),
  * child "qcom,bg-spi" at CS0, 16 MHz, mode 0. The qcom_bgcom driver owns the
@@ -321,6 +326,10 @@
 /* stock blsp2_uart2_active: 2 mA, no bias */
 &blsp2_uart2_default {
 	drive-strength = <2>;
+};
+
+&lpass_codec {
+	status = "okay";
 };
 
 /*
@@ -636,6 +645,49 @@
 	clock-frequency = <32768>;
 };
 
+/*
+ * Microphones only: two digital mics on the internal digital codec
+ * (DMIC1/DMIC2 on the dmic0 clock and data pins), captured through
+ * TERTIARY_MI2S_TX into MultiMedia2. The mics run from L9, which is held on.
+ * The speaker amplifier (on QUATERNARY_MI2S_RX) is not described yet.
+ */
+&sound {
+	model = "hoki";
+	audio-routing = "DMIC1", "Digital Mic1",
+			"DMIC2", "Digital Mic2",
+			"MultiMedia2 Capture", "MM_UL2";
+
+	pinctrl-0 = <&cdc_dmic_default>;
+	pinctrl-1 = <&cdc_dmic_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	status = "okay";
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	tertiary-mi2s-dai-link {
+		link-name = "Tertiary MI2S";
+
+		cpu {
+			sound-dai = <&q6afedai TERTIARY_MI2S_TX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&lpass_codec 1>;
+		};
+	};
+};
+
 &tlmm {
 	/*
 	 * BG handshake and RSB lines. Only the mux (gpio) and the stock pad
@@ -674,6 +726,30 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	/* stock cdc_dmic0_{clk,data}_{act,sus} */
+	cdc_dmic_default: cdc-dmic-default-state {
+		clk-pins {
+			pins = "gpio89";
+			function = "dmic0_clk";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data-pins {
+			pins = "gpio90";
+			function = "dmic0_data";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	cdc_dmic_sleep: cdc-dmic-sleep-state {
+		pins = "gpio89", "gpio90";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	ts_int_default: ts-int-default-state {
