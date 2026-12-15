@@ -54,6 +54,18 @@ impl<'a, T: ForeignOwnable> Kiocb<'a, T> {
         unsafe { <T as ForeignOwnable>::borrow(private) }
     }
 
+    /// Gets the flags of the file this I/O is on, such as [`O_NONBLOCK`].
+    ///
+    /// [`O_NONBLOCK`]: crate::fs::file::flags::O_NONBLOCK
+    pub fn file_flags(&self) -> u32 {
+        // This `read_volatile` is intended to correspond to a READ_ONCE call, as in
+        // [`File::flags`](crate::fs::File::flags).
+        //
+        // SAFETY: We have shared access to this kiocb and hence the underlying file, which stays
+        // valid for the duration of the I/O, so we can read its flags.
+        unsafe { core::ptr::addr_of!((*(*self.as_raw()).ki_filp).f_flags).read_volatile() }
+    }
+
     /// Gets the current value of `ki_pos`.
     pub fn ki_pos(&self) -> i64 {
         // SAFETY: We have shared access to the kiocb, so we can read its `ki_pos` field.
