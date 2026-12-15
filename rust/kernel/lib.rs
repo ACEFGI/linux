@@ -131,6 +131,8 @@ pub mod ptr;
 pub mod pwm;
 pub mod ratelimit;
 pub mod rbtree;
+#[cfg(CONFIG_REGMAP)]
+pub mod regmap;
 pub mod regulator;
 #[cfg(all(CONFIG_OF_RESERVED_MEM, CONFIG_REMOTEPROC))]
 pub mod remoteproc;
