@@ -237,15 +237,19 @@ config INPUT_PMIC8XXX_PWRKEY
 	  module will be called pmic8xxx-pwrkey.
 
 config INPUT_QCOM_SPMI_HAPTICS
-	tristate "Qualcomm SPMI HAPTICS"
-	depends on ARCH_QCOM
-	depends on SPMI
+	tristate "Qualcomm PMIC haptics support (ERM motors)"
+	depends on RUST && OF
+	depends on INPUT = y
+	depends on SPMI && MFD_SPMI_PMIC
+	depends on ARCH_QCOM || COMPILE_TEST
 	select INPUT_FF_MEMLESS
 	help
-	  This option enables support for the haptics found in pmi8998 and
-	  related PMICs. Based on the ff-memless interface.
+	  Say Y here to enable the vibration motor (ERM) on the haptics block
+	  of Qualcomm PMICs of the PMI8998 and PM660 generation, as an input
+	  device with force feedback. Linear resonant actuators are not
+	  supported.
 
-	  To compile this driver as module, choose M here: the
+	  To compile this driver as a module, choose M here: the
 	  module will be called qcom_spmi_haptics.
 
 config INPUT_SPARCSPKR
