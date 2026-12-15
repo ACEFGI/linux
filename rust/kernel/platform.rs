@@ -77,6 +77,8 @@ unsafe impl<T: Driver> driver::RegistrationOps for Adapter<T> {
             (*pdrv.get()).driver.name = name.as_char_ptr();
             (*pdrv.get()).probe = Some(Self::probe_callback);
             (*pdrv.get()).remove = Some(Self::remove_callback);
+            (*pdrv.get()).shutdown = Some(Self::shutdown_callback);
+            (*pdrv.get()).driver.pm = &Self::PM_OPS;
             (*pdrv.get()).driver.of_match_table = of_table;
             (*pdrv.get()).driver.acpi_match_table = acpi_table;
         }
@@ -94,6 +96,17 @@ unsafe impl<T: Driver> driver::RegistrationOps for Adapter<T> {
 }
 
 impl<T: Driver> Adapter<T> {
+    /// System sleep only, with the same callbacks for suspend and hibernation.
+    const PM_OPS: bindings::dev_pm_ops = bindings::dev_pm_ops {
+        suspend: Some(Self::suspend_callback),
+        resume: Some(Self::resume_callback),
+        freeze: Some(Self::suspend_callback),
+        thaw: Some(Self::resume_callback),
+        poweroff: Some(Self::suspend_callback),
+        restore: Some(Self::resume_callback),
+        ..pin_init::zeroed()
+    };
+
     extern "C" fn probe_callback(pdev: *mut bindings::platform_device) -> kernel::ffi::c_int {
         // SAFETY: The platform bus only ever calls the probe callback with a valid pointer to a
         // `struct platform_device`.
@@ -124,6 +137,56 @@ impl<T: Driver> Adapter<T> {
         let data = unsafe { pdev.as_ref().drvdata_borrow::<T::Data<'_>>() };
 
         T::unbind(pdev, data);
+    }
+
+    extern "C" fn shutdown_callback(pdev: *mut bindings::platform_device) {
+        // SAFETY: The platform bus only ever calls the shutdown callback with a valid pointer to a
+        // `struct platform_device`.
+        //
+        // INVARIANT: `pdev` is valid for the duration of `shutdown_callback()`.
+        let pdev = unsafe { &*pdev.cast::<Device<device::CoreInternal<'_>>>() };
+
+        // SAFETY: `shutdown_callback` is only ever called for a bound device, hence it's guaranteed
+        // that `Device::set_drvdata()` has been called and stored a `Pin<KBox<T::Data<'_>>>`.
+        let data = unsafe { pdev.as_ref().drvdata_borrow::<T::Data<'_>>() };
+
+        T::shutdown(pdev, data);
+    }
+
+    extern "C" fn suspend_callback(dev: *mut bindings::device) -> kernel::ffi::c_int {
+        // SAFETY: The platform bus only ever calls the sleep callbacks with a valid pointer to the
+        // `struct device` of a `struct platform_device`.
+        let pdev = unsafe { container_of!(dev, bindings::platform_device, dev) };
+
+        // SAFETY: `pdev` is valid, as above.
+        //
+        // INVARIANT: `pdev` is valid for the duration of `suspend_callback()`.
+        let pdev = unsafe { &*pdev.cast::<Device<device::CoreInternal<'_>>>() };
+
+        // SAFETY: The sleep callbacks are only ever called for a bound device, hence it's
+        // guaranteed that `Device::set_drvdata()` has been called and stored a
+        // `Pin<KBox<T::Data<'_>>>`.
+        let data = unsafe { pdev.as_ref().drvdata_borrow::<T::Data<'_>>() };
+
+        from_result(|| T::suspend(pdev, data).map(|()| 0))
+    }
+
+    extern "C" fn resume_callback(dev: *mut bindings::device) -> kernel::ffi::c_int {
+        // SAFETY: The platform bus only ever calls the sleep callbacks with a valid pointer to the
+        // `struct device` of a `struct platform_device`.
+        let pdev = unsafe { container_of!(dev, bindings::platform_device, dev) };
+
+        // SAFETY: `pdev` is valid, as above.
+        //
+        // INVARIANT: `pdev` is valid for the duration of `resume_callback()`.
+        let pdev = unsafe { &*pdev.cast::<Device<device::CoreInternal<'_>>>() };
+
+        // SAFETY: The sleep callbacks are only ever called for a bound device, hence it's
+        // guaranteed that `Device::set_drvdata()` has been called and stored a
+        // `Pin<KBox<T::Data<'_>>>`.
+        let data = unsafe { pdev.as_ref().drvdata_borrow::<T::Data<'_>>() };
+
+        from_result(|| T::resume(pdev, data).map(|()| 0))
     }
 }
 
@@ -244,6 +307,37 @@ pub trait Driver {
     /// Otherwise, release operations for driver resources should be performed in `Drop`.
     fn unbind<'bound>(dev: &'bound Device<device::Core<'_>>, this: Pin<&Self::Data<'bound>>) {
         let _ = (dev, this);
+    }
+
+    /// Platform driver shutdown.
+    ///
+    /// Called during system reboot or power-off, to bring the [`Device`] into a safe state. The
+    /// driver instance remains valid after it returns. Implementing this callback is optional.
+    fn shutdown<'bound>(dev: &'bound Device<device::Core<'_>>, this: Pin<&Self::Data<'bound>>) {
+        let _ = (dev, this);
+    }
+
+    /// Prepares the [`Device`] for system sleep.
+    ///
+    /// If this fails, the system does not go to sleep and [`Driver::resume`] is not called.
+    /// Implementing this callback is optional.
+    fn suspend<'bound>(
+        dev: &'bound Device<device::Core<'_>>,
+        this: Pin<&Self::Data<'bound>>,
+    ) -> Result {
+        let _ = (dev, this);
+        Ok(())
+    }
+
+    /// Brings the [`Device`] back after [`Driver::suspend`].
+    ///
+    /// Implementing this callback is optional.
+    fn resume<'bound>(
+        dev: &'bound Device<device::Core<'_>>,
+        this: Pin<&Self::Data<'bound>>,
+    ) -> Result {
+        let _ = (dev, this);
+        Ok(())
     }
 }
 
