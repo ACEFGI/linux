@@ -70,6 +70,13 @@ impl FwNode {
         unsafe { bindings::is_of_node(self.as_raw()) }
     }
 
+    /// Returns the OF node, or null if `self` is another kind of node.
+    pub(crate) fn as_of_node(&self) -> *mut bindings::device_node {
+        // SAFETY: The type invariant of `Self` guarantees that `self.as_raw() is a pointer to a
+        // valid `struct fwnode_handle`.
+        unsafe { bindings::to_of_node(self.as_raw()) }
+    }
+
     /// Returns an object that implements [`Display`](fmt::Display) for
     /// printing the name of a node.
     ///

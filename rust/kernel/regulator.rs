@@ -18,7 +18,7 @@
 
 use crate::{
     bindings,
-    device::{Bound, Device},
+    device::{property::FwNode, Bound, Device},
     error::{from_err_ptr, to_result, Result},
     prelude::*,
 };
@@ -283,6 +283,12 @@ impl<T: RegulatorState> Regulator<T> {
         })
     }
 
+    /// Sets the load, in microamperes, that the consumer draws while the regulator is enabled.
+    pub fn set_load(&self, microamps: i32) -> Result {
+        // SAFETY: Safe as per the type invariants of `Regulator`.
+        to_result(unsafe { bindings::regulator_set_load(self.inner, microamps) })
+    }
+
     fn enable_internal(&self) -> Result {
         // SAFETY: Safe as per the type invariants of `Regulator`.
         to_result(unsafe { bindings::regulator_enable(self.inner) })
@@ -298,6 +304,33 @@ impl Regulator<Disabled> {
     /// Obtains a [`Regulator`] instance from the system.
     pub fn get(dev: &Device, name: &CStr) -> Result<Self> {
         Regulator::get_internal(dev, name)
+    }
+
+    /// Obtains the [`Regulator`] that the property `<name>-supply` of `node` refers to, for `dev`.
+    ///
+    /// This is for supplies described in a child node that has no device of its own.
+    #[cfg(all(CONFIG_OF, CONFIG_REGULATOR))]
+    pub fn get_from_node(dev: &Device<Bound>, node: &FwNode, name: &CStr) -> Result<Self> {
+        let node = node.as_of_node();
+        if node.is_null() {
+            return Err(EINVAL);
+        }
+        // SAFETY: `dev` and `node` are valid, and `name` is a valid C string.
+        let inner = from_err_ptr(unsafe {
+            bindings::of_regulator_get(dev.as_raw(), node, name.as_char_ptr())
+        })?;
+
+        // INVARIANT: `of_regulator_get()` returns the same kind of pointer as `regulator_get()`.
+        Ok(Self {
+            inner,
+            _phantom: PhantomData,
+        })
+    }
+
+    /// Enables the regulator until the returned [`EnableGuard`] is dropped.
+    pub fn enable_scoped(&mut self) -> Result<EnableGuard<'_>> {
+        self.enable_internal()?;
+        Ok(EnableGuard(self))
     }
 
     /// Attempts to convert the regulator to an enabled state.
@@ -316,6 +349,16 @@ impl Regulator<Disabled> {
                 error,
                 regulator: ManuallyDrop::into_inner(regulator),
             })
+    }
+}
+
+/// A [`Regulator`] that is enabled for as long as this object exists.
+pub struct EnableGuard<'a>(&'a Regulator<Disabled>);
+
+impl Drop for EnableGuard<'_> {
+    fn drop(&mut self) {
+        // There is nobody to report a failure to; the core logs it.
+        let _ = self.0.disable_internal();
     }
 }
 
