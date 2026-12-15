@@ -15,6 +15,12 @@ __rust_helper void __iomem *rust_helper_ioremap_np(phys_addr_t offset,
 	return ioremap_np(offset, size);
 }
 
+__rust_helper void __iomem *rust_helper_ioremap_wc(phys_addr_t offset,
+						   size_t size)
+{
+	return ioremap_wc(offset, size);
+}
+
 __rust_helper void rust_helper_iounmap(void __iomem *addr)
 {
 	iounmap(addr);

@@ -132,6 +132,8 @@ pub mod pwm;
 pub mod ratelimit;
 pub mod rbtree;
 pub mod regulator;
+#[cfg(CONFIG_OF_RESERVED_MEM)]
+pub mod reserved_mem;
 pub mod revocable;
 pub mod safety;
 pub mod scatterlist;
