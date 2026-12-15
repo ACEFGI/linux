@@ -296,32 +296,26 @@
  */
 &blsp2_uart2 {
 	/*
-	 * qcom_hsuart: BAM DMA on blsp2_dma pipes 2 (TX) and 3 (RX), as
-	 * stock, with byte counts from the BAM's descriptor writeback.
-	 * No "wakeup" interrupt: the port stays clocked while Bluetooth is
-	 * up, as the Bluetooth driver does not yet hold it awake while the
-	 * controller may send without a wake byte.
+	 * Driven as a whole by wcn3988_uart: the UART-DM port in programmed
+	 * I/O, the chip's power and the raw HCI device /dev/wcn3988, with no
+	 * tty or serdev layer. The port is clocked, and its pins are in
+	 * their default state, only while the device is open.
 	 */
-	compatible = "qcom,msm-hsuart-v1.4";
+	compatible = "fossil,hoki-wcn3988-uart";
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+
+	vddio-supply = <&pm660_l13>;
+	vddrf-supply = <&pm660_s5>;
+	vddch0-supply = <&bt_3p3>;
+	enable-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
+	max-speed = <3200000>;
+
+	pinctrl-0 = <&blsp2_uart2_default>, <&bt_1p3_en_default>;
+	pinctrl-1 = <&blsp2_uart2_sleep>, <&bt_1p3_en_default>;
+	pinctrl-names = "default", "sleep";
+
 	status = "okay";
-
-	/*
-	 * Bound by btwcn3988 (its own driver for this chip, with the kernel's
-	 * Bluetooth host) or by wcn3988_raw (raw HCI for a host in userspace);
-	 * "qcom,wcn3988-bt" here instead brings hci_qca back.
-	 */
-	bluetooth {
-		compatible = "fossil,hoki-wcn3988-bt";
-
-		vddio-supply = <&pm660_l13>;
-		vddrf-supply = <&pm660_s5>;
-		vddch0-supply = <&bt_3p3>;
-		enable-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
-		max-speed = <3200000>;
-
-		pinctrl-0 = <&bt_1p3_en_default>;
-		pinctrl-names = "default";
-	};
 };
 
 /* stock blsp2_uart2_active: 2 mA, no bias */
