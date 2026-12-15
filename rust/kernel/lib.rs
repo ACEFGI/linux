@@ -132,6 +132,8 @@ pub mod pwm;
 pub mod ratelimit;
 pub mod rbtree;
 pub mod regulator;
+#[cfg(all(CONFIG_OF_RESERVED_MEM, CONFIG_REMOTEPROC))]
+pub mod remoteproc;
 #[cfg(CONFIG_OF_RESERVED_MEM)]
 pub mod reserved_mem;
 pub mod revocable;
