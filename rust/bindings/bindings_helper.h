@@ -82,8 +82,8 @@
 #include <linux/pid_namespace.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
-#include <linux/pm_opp.h>
 #include <linux/pm_domain.h>
+#include <linux/pm_opp.h>
 #include <linux/poll.h>
 #include <linux/property.h>
 #include <linux/pwm.h>
@@ -176,4 +176,14 @@ const unsigned long RUST_CONST_HELPER_GPU_BUDDY_TRIM_DISABLE = GPU_BUDDY_TRIM_DI
 #if IS_ENABLED(CONFIG_ANDROID_BINDER_IPC_RUST)
 #include "../../drivers/android/binder/rust_binder.h"
 #include "../../drivers/android/binder/rust_binder_events.h"
+#endif
+
+#if IS_ENABLED(CONFIG_QCOM_WCNSS_PIL)
+#include <linux/elf.h>
+#include <linux/firmware/qcom/qcom_pas.h>
+#include <linux/soc/qcom/mdt_loader.h>
+#include <linux/soc/qcom/smem.h>
+#include <linux/soc/qcom/smem_state.h>
+#include "../../drivers/remoteproc/qcom_common.h"
+#include "../../drivers/remoteproc/qcom_pil_info.h"
 #endif

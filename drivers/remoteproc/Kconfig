@@ -283,11 +283,12 @@ config QCOM_SYSMON
 
 config QCOM_WCNSS_PIL
 	tristate "Qualcomm WCNSS Peripheral Image Loader"
-	depends on OF && ARCH_QCOM
+	depends on RUST && OF && ARCH_QCOM
+	depends on COMMON_CLK && INTERCONNECT && PM_GENERIC_DOMAINS && REGULATOR
 	depends on RPMSG_QCOM_SMD || RPMSG_QCOM_SMD=n
 	depends on RPMSG_QCOM_GLINK_SMEM || RPMSG_QCOM_GLINK_SMEM=n
 	depends on QCOM_SMEM
-	depends on QCOM_SYSMON || QCOM_SYSMON=n
+	depends on QCOM_SYSMON
 	depends on RPMSG_QCOM_GLINK || RPMSG_QCOM_GLINK=n
 	select QCOM_MDT_LOADER
 	select QCOM_PIL_INFO
@@ -295,9 +296,9 @@ config QCOM_WCNSS_PIL
 	select QCOM_PAS
 	help
 	  Say y here to support the Peripheral Image Loader for loading WCNSS
-	  firmware and boot the core on e.g. MSM8974, MSM8916. The firmware is
-	  verified and booted with the help of the Peripheral Authentication
-	  System (PAS) in TrustZone.
+	  firmware and boot the core on SDM429W and other SoCs with Pronto v3
+	  and a WCN3620. The firmware is verified and booted with the help of
+	  the Peripheral Authentication System (PAS) in TrustZone.
 
 config RCAR_REMOTEPROC
 	tristate "Renesas R-Car Gen3 remoteproc support"
