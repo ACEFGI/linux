@@ -306,8 +306,9 @@
 	status = "okay";
 
 	/*
-	 * Bound by btwcn3988 (its own driver for this chip); "qcom,wcn3988-bt"
-	 * here instead brings hci_qca back.
+	 * Bound by btwcn3988 (its own driver for this chip, with the kernel's
+	 * Bluetooth host) or by wcn3988_raw (raw HCI for a host in userspace);
+	 * "qcom,wcn3988-bt" here instead brings hci_qca back.
 	 */
 	bluetooth {
 		compatible = "fossil,hoki-wcn3988-bt";
