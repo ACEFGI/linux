@@ -116,6 +116,9 @@
 };
 
 &wcnss {
+	interconnects = <&bimc MAS_APPS_PROC RPM_ALWAYS_TAG
+			 &snoc SLV_WCSS RPM_ALWAYS_TAG>;
+
 	power-domains = <&rpmpd SDM429W_VDDCX>,
 			<&rpmpd SDM429W_VDDMX>;
 	power-domain-names = "cx",
