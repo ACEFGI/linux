@@ -433,6 +433,34 @@ impl<Ctx: device::DeviceContext> Device<Ctx> {
     }
 }
 
+impl Device {
+    /// Converts a [`&Device`](Device) into a [`&Device<Bound>`](Device<Bound>).
+    ///
+    /// This is for code that holds an [`ARef<Device>`](crate::sync::aref::ARef) outside of the bus
+    /// callbacks, such as file operations, and knows by its own synchronization that the driver is
+    /// still bound, so the device is also still open.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the device stays bound to the driver for as long as the returned
+    /// reference is used.
+    ///
+    /// [`Device<Bound>`]: device::Bound
+    pub unsafe fn as_bound(&self) -> &Device<device::Bound> {
+        let ptr = core::ptr::from_ref(self);
+
+        // CAST: `Device<Ctx>` is a transparent wrapper of `Opaque<bindings::serdev_device>` for any
+        // `Ctx`, so the pointer is also a valid pointer to a `Device<Bound>`.
+        let ptr = ptr.cast::<Device<device::Bound>>();
+
+        // SAFETY:
+        // - `ptr` comes from a valid reference and is therefore valid and aligned.
+        // - The caller guarantees that the device is bound for as long as the returned reference is
+        //   used, which is what `Device<Bound>` stands for.
+        unsafe { &*ptr }
+    }
+}
+
 impl Device<device::Bound> {
     /// Set the baudrate in bits per second.
     ///
@@ -457,6 +485,18 @@ impl Device<device::Bound> {
     pub fn set_flow_control(&self, enable: bool) {
         // SAFETY: `self.as_raw()` is guaranteed to be a pointer to a valid `serdev_device`.
         unsafe { bindings::serdev_device_set_flow_control(self.as_raw(), enable) };
+    }
+
+    /// Set the RTS line: asserted (`true`) lets the device send, deasserted holds it off.
+    ///
+    /// With flow control enabled, the controller may also change RTS by itself.
+    #[inline]
+    pub fn set_rts(&self, enable: bool) -> Result {
+        // CAST: `TIOCM_RTS` is a small modem line bit, which fits into a `c_int`.
+        let rts = bindings::TIOCM_RTS as crate::ffi::c_int;
+        let (set, clear) = if enable { (rts, 0) } else { (0, rts) };
+        // SAFETY: `self.as_raw()` is guaranteed to be a pointer to a valid `serdev_device`.
+        to_result(unsafe { bindings::serdev_device_set_tiocm(self.as_raw(), set, clear) })
     }
 
     /// Set parity to use.
