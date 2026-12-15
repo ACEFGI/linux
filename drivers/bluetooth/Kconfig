@@ -516,3 +516,16 @@ config BT_WCN3988_RAW
 
 	  Say Y here to compile it into the kernel or say M to compile it
 	  as a module (wcn3988_raw).
+
+config BT_WCN3988_UART
+	tristate "Qualcomm WCN3988 raw HCI device on its own UART-DM"
+	depends on RUST && OF && GPIOLIB && COMMON_CLK
+	help
+	  Raw H4 access to the Qualcomm WCN3988 Bluetooth controller of the
+	  Fossil Gen 6 (hoki) watch, as BT_WCN3988_RAW gives, but driving
+	  the BLSP UART-DM port the chip hangs off directly, with no tty or
+	  serdev layer: it binds that port's "fossil,hoki-wcn3988-uart"
+	  node. The UART's clocks run only while /dev/wcn3988 is open.
+
+	  Say Y here to compile it into the kernel or say M to compile it
+	  as a module (wcn3988_uart).

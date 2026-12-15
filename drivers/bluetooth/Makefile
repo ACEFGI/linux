@@ -30,6 +30,7 @@ obj-$(CONFIG_BT_VIRTIO)		+= virtio_bt.o
 obj-$(CONFIG_BT_NXPUART)	+= btnxpuart.o
 obj-$(CONFIG_BT_WCN3988)	+= btwcn3988.o
 obj-$(CONFIG_BT_WCN3988_RAW)	+= wcn3988_raw.o
+obj-$(CONFIG_BT_WCN3988_UART)	+= wcn3988_uart.o
 
 obj-$(CONFIG_BT_HCIUART_NOKIA)	+= hci_nokia.o
 
