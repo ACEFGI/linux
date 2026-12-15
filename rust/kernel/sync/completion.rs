@@ -6,7 +6,7 @@
 //!
 //! C header: [`include/linux/completion.h`](srctree/include/linux/completion.h)
 
-use crate::{bindings, prelude::*, types::Opaque};
+use crate::{bindings, prelude::*, time::Delta, types::Opaque};
 
 /// Synchronization primitive to signal when a certain task has been completed.
 ///
@@ -110,5 +110,27 @@ impl Completion {
     pub fn wait_for_completion(&self) {
         // SAFETY: `self.as_raw()` is a pointer to a valid `struct completion`.
         unsafe { bindings::wait_for_completion(self.as_raw()) };
+    }
+
+    /// Wait for completion of a task, but no longer than `timeout`.
+    ///
+    /// This method is not interruptible. It returns whether the task completed.
+    ///
+    /// See also [`Completion::complete_all`].
+    #[inline]
+    pub fn wait_for_completion_timeout(&self, timeout: Delta) -> bool {
+        let jiffies = timeout.to_jiffies_timeout().as_jiffies_unsigned();
+        // SAFETY: `self.as_raw()` is a pointer to a valid `struct completion`.
+        unsafe { bindings::wait_for_completion_timeout(self.as_raw(), jiffies) != 0 }
+    }
+
+    /// Make the completion not done again, for another task.
+    ///
+    /// The caller has to make sure that nobody still completes the previous task, and that nobody
+    /// who has yet to see it completed is waiting. Otherwise either can be missed.
+    #[inline]
+    pub fn reinit(&self) {
+        // SAFETY: `self.as_raw()` is a pointer to a valid `struct completion`.
+        unsafe { bindings::reinit_completion(self.as_raw()) };
     }
 }
