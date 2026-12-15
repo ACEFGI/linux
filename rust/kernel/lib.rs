@@ -121,6 +121,8 @@ pub mod pci;
 pub mod pid_namespace;
 pub mod pinctrl;
 pub mod platform;
+#[cfg(CONFIG_PM_GENERIC_DOMAINS)]
+pub mod pm_domain;
 pub mod prelude;
 pub mod print;
 pub mod processor;

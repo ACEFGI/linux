@@ -84,6 +84,7 @@
 #include "pid_namespace.c"
 #include "pinctrl.c"
 #include "platform.c"
+#include "pm_runtime.c"
 #include "poll.c"
 #include "processor.c"
 #include "property.c"
