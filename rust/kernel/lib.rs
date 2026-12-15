@@ -117,6 +117,7 @@ pub mod page;
 #[cfg(CONFIG_PCI)]
 pub mod pci;
 pub mod pid_namespace;
+pub mod pinctrl;
 pub mod platform;
 pub mod prelude;
 pub mod print;
