@@ -63,6 +63,8 @@ pub trait Operations: Send + Sync + Sized {
     fn start(&self, rproc: &Locked) -> Result;
 
     /// Stops the remote processor, which may have crashed.
+    ///
+    /// Called again for one that is stopped already, if it could not be recovered from a crash.
     fn stop(&self, rproc: &Locked) -> Result;
 
     /// Returns where `len` bytes at the remote processor's address `da` are mapped.
@@ -190,6 +192,7 @@ impl<'a, T: Operations + 'a> Unregistered<'a, T> {
         start: Some(Self::start),
         stop: Some(Self::stop),
         da_to_va: Some(Self::da_to_va),
+        coredump: Some(Self::coredump),
         ..pin_init::zeroed()
     };
 
@@ -305,6 +308,23 @@ impl<'a, T: Operations + 'a> Unregistered<'a, T> {
             unsafe { *is_iomem = true };
         }
         mem.as_ptr()
+    }
+
+    /// Dumps the memory of a crashed remote processor that was just stopped to recover it.
+    ///
+    /// # Safety
+    ///
+    /// Only for the remoteproc core, as one of `Self::OPS`.
+    unsafe extern "C" fn coredump(rproc: *mut bindings::rproc) {
+        // SAFETY: The core passes a valid pointer, with the lock held.
+        unsafe { bindings::rproc_coredump(rproc) };
+
+        // By now the state is offline, and it would stay so if booting again failed. The start
+        // that userspace asked for still counts, though: the core would refuse to stop the remote
+        // processor, and take a new start for one of a remote processor that runs already. While
+        // it is crashed, it can be stopped, or recovered again.
+        // SAFETY: As above; the lock protects the state.
+        unsafe { (*rproc).state = bindings::rproc_state_RPROC_CRASHED };
     }
 }
 
