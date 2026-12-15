@@ -95,7 +95,7 @@ impl From<Hertz> for c_ulong {
 mod common_clk {
     use super::Hertz;
     use crate::{
-        device::Device,
+        device::{property::FwNode, Device},
         error::{from_err_ptr, to_result, Result},
         prelude::*,
     };
@@ -165,6 +165,29 @@ mod common_clk {
             Ok(Self(from_err_ptr(unsafe {
                 bindings::clk_get(dev.as_raw(), con_id)
             })?))
+        }
+
+        /// Gets the [`Clk`] that `node` calls `name`.
+        ///
+        /// This is for clocks described in a child node that has no device of its own.
+        #[cfg(CONFIG_OF)]
+        pub fn get_from_node(node: &FwNode, name: &CStr) -> Result<Self> {
+            let node = node.as_of_node();
+            if node.is_null() {
+                return Err(EINVAL);
+            }
+            // SAFETY: `node` is valid and `name` is a valid C string.
+            //
+            // INVARIANT: The reference-count is decremented when [`Clk`] goes out of scope.
+            Ok(Self(from_err_ptr(unsafe {
+                bindings::of_clk_get_by_name(node, name.as_char_ptr())
+            })?))
+        }
+
+        /// Prepares and enables the clock until the returned [`EnableGuard`] is dropped.
+        pub fn enable_scoped(&self) -> Result<EnableGuard<'_>> {
+            self.prepare_enable()?;
+            Ok(EnableGuard(self))
         }
 
         /// Obtain the raw [`struct clk`] pointer.
@@ -263,6 +286,15 @@ mod common_clk {
             // SAFETY: By the type invariants, self.as_raw() is a valid argument for
             // [`clk_set_rate`].
             to_result(unsafe { bindings::clk_set_rate(self.as_raw(), rate.as_hz()) })
+        }
+    }
+
+    /// A [`Clk`] that is enabled for as long as this object exists.
+    pub struct EnableGuard<'a>(&'a Clk);
+
+    impl Drop for EnableGuard<'_> {
+        fn drop(&mut self) {
+            self.0.disable_unprepare();
         }
     }
 
