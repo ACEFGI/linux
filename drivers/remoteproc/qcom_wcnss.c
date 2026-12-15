@@ -10,6 +10,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
+#include <linux/interconnect.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -80,6 +81,8 @@ struct qcom_wcnss {
 
 	struct qcom_smem_state *state;
 	unsigned stop_bit;
+
+	struct icc_path *path;
 
 	struct mutex iris_lock;
 	struct qcom_iris *iris;
@@ -237,6 +240,13 @@ static int wcnss_start(struct rproc *rproc)
 		goto release_iris_lock;
 	}
 
+	/* The firmware's cold boot calibration fails while the bus is slow */
+	ret = icc_set_bw(wcnss->path, 0, INT_MAX);
+	if (ret) {
+		dev_err(wcnss->dev, "failed to request bus bandwidth: %d\n", ret);
+		goto release_iris_lock;
+	}
+
 	for (i = 0; i < wcnss->num_pds; i++) {
 		dev_pm_genpd_set_performance_state(wcnss->pds[i], INT_MAX);
 		ret = pm_runtime_get_sync(wcnss->pds[i]);
@@ -285,6 +295,7 @@ disable_pds:
 		pm_runtime_put(wcnss->pds[i]);
 		dev_pm_genpd_set_performance_state(wcnss->pds[i], 0);
 	}
+	icc_set_bw(wcnss->path, 0, 0);
 release_iris_lock:
 	mutex_unlock(&wcnss->iris_lock);
 
@@ -598,6 +609,11 @@ static int wcnss_probe(struct platform_device *pdev)
 	ret = wcnss_alloc_memory_region(wcnss);
 	if (ret)
 		return ret;
+
+	wcnss->path = devm_of_icc_get(&pdev->dev, NULL);
+	if (IS_ERR(wcnss->path))
+		return dev_err_probe(&pdev->dev, PTR_ERR(wcnss->path),
+				     "failed to get interconnect path\n");
 
 	wcnss->pmu_cfg = mmio + data->pmu_offset;
 	wcnss->spare_out = mmio + data->spare_offset;
