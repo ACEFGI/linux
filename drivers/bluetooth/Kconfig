@@ -501,3 +501,18 @@ config BT_INTEL_PCIE
 	  Say Y here to compiler support for Intel Bluetooth PCIe device into
 	  the kernel or say M to compile it as module (btintel_pcie)
 endmenu
+
+config BT_WCN3988_RAW
+	tristate "Qualcomm WCN3988 raw HCI device"
+	depends on RUST && OF && GPIOLIB
+	select RUST_SERIAL_DEV_BUS_ABSTRACTIONS
+	help
+	  Raw H4 access to the Qualcomm WCN3988 Bluetooth controller of the
+	  Fossil Gen 6 (hoki) watch, for a Bluetooth host and firmware loader
+	  in userspace; it needs no Bluetooth subsystem. The driver powers the
+	  chip while /dev/wcn3988 is open and passes whole HCI packets. It
+	  binds "fossil,hoki-wcn3988-bt" nodes, as BT_WCN3988 does; build one
+	  of the two.
+
+	  Say Y here to compile it into the kernel or say M to compile it
+	  as a module (wcn3988_raw).
