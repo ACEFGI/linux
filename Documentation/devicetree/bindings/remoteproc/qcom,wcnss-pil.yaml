@@ -78,6 +78,11 @@ properties:
       - const: cx
       - const: mx
 
+  interconnects:
+    items:
+      - description: Path from the application processor to the WCNSS core,
+          held on behalf of the booting of the WCNSS core
+
   qcom,smem-states:
     $ref: /schemas/types.yaml#/definitions/phandle-array
     description:
