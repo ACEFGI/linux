@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
  * Fossil Gen 6 (hoki) with the native display path described: MDSS, DSI0
- * with the 12nm PHY and the AUO panel, and the Adreno 504.
+ * with the 12nm PHY and the AUO panel.
  *
- * Boot this DTB (an extlinux entry with "fdt .../sdm429w-fossil-hoki-msmdrm.dtb")
- * to *allow* drm/msm. The console still starts on simpledrm; msm.ko and
- * panel-fossil-hoki-auo.ko are blacklisted for udev/mdev autoloading and are
- * loaded explicitly once userspace is up, so a broken panel bring-up cannot
- * take the display away during boot.
+ * With this DTB drm/msm takes the display over from simpledrm. Its MDSS
+ * reset ends the scanout the bootloader left running, so the interconnect
+ * votes may drop from then on; the command-mode panel keeps the last picture
+ * in its own RAM until the first modeset.
+ *
+ * The GPU stays disabled: it needs microcode from the root file system, and
+ * the display does not depend on it. Enabled in the DT but without a bound
+ * driver, it would hold back the sync_state of GCC and of the interconnects.
  */
 #include "sdm429w-fossil-hoki.dts"
 
@@ -24,10 +27,6 @@
 };
 
 &mdss_dsi0_phy {
-	status = "okay";
-};
-
-&gpu {
 	status = "okay";
 };
 
