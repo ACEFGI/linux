@@ -16,8 +16,10 @@
 #include <linux/kernel.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/pm_wakeirq.h>
+#include <linux/pm_wakeup.h>
 #include <linux/of.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
@@ -397,6 +399,9 @@ struct smb_match_data {
  * @initial_charge_enable: Charging enable state before hardware setup
  * @status_change_work: Worker to handle plug/unplug events
  * @cable_irq:		USB plugin IRQ
+ * @icl_irq:		The "usbin-icl-change" interrupt, 0 until requested
+ * @suspend_lock:	Protects USBIN_SUSPEND_BIT and @icl_irq_masked
+ * @icl_irq_masked:	Whether @icl_irq is masked because USBIN is suspended
  * @edev:		extcon device reporting USB VBUS (plugin) state
  * @wakeup_enabled:	If the cable IRQ will cause a wakeup
  * @usb_in_i_chan:	USB_IN current measurement channel
@@ -415,6 +420,9 @@ struct smb_chip {
 
 	struct delayed_work status_change_work;
 	int cable_irq;
+	int icl_irq;
+	struct mutex suspend_lock;
+	bool icl_irq_masked;
 	bool wakeup_enabled;
 	struct extcon_dev *edev;
 
@@ -710,6 +718,40 @@ static int smb_get_property(struct power_supply *psy,
 	}
 }
 
+/*
+ * The input current limit never settles while USBIN is suspended, and its
+ * interrupt then fires about a hundred times a second: keep it masked.
+ */
+static void smb_mask_icl_irq(struct smb_chip *chip, bool mask)
+{
+	lockdep_assert_held(&chip->suspend_lock);
+
+	if (!chip->icl_irq || chip->icl_irq_masked == mask)
+		return;
+
+	chip->icl_irq_masked = mask;
+	if (mask)
+		disable_irq(chip->icl_irq);
+	else
+		enable_irq(chip->icl_irq);
+}
+
+static int smb_set_usb_suspend(struct smb_chip *chip, bool suspend)
+{
+	int rc;
+
+	guard(mutex)(&chip->suspend_lock);
+
+	rc = regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
+				USBIN_SUSPEND_BIT, suspend);
+	if (rc < 0)
+		return rc;
+
+	smb_mask_icl_irq(chip, suspend);
+
+	return 0;
+}
+
 static int smb_set_property(struct power_supply *psy,
 			     enum power_supply_property psp,
 			     const union power_supply_propval *val)
@@ -718,8 +760,7 @@ static int smb_set_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
-		return regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
-					  USBIN_SUSPEND_BIT, !val->intval);
+		return smb_set_usb_suspend(chip, !val->intval);
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		return smb_set_current_limit(chip, val->intval);
 	default:
@@ -793,6 +834,9 @@ static irqreturn_t smb_handle_usb_plugin(int irq, void *data)
 
 	schedule_delayed_work(&chip->status_change_work,
 			      msecs_to_jiffies(1500));
+
+	/* A cable wakes the system for long enough to see the new status */
+	pm_wakeup_event(chip->dev, 2000);
 
 	return IRQ_HANDLED;
 }
@@ -1116,6 +1160,28 @@ static int smb_init_irq(struct smb_chip *chip, int *irq, const char *name,
 	return 0;
 }
 
+/* Someone may have suspended USBIN already, before or during probe */
+static int smb_init_icl_irq(struct smb_chip *chip)
+{
+	unsigned int cmd;
+	int rc;
+
+	guard(mutex)(&chip->suspend_lock);
+
+	rc = smb_init_irq(chip, &chip->icl_irq, "usbin-icl-change",
+			  smb_handle_usb_icl_change);
+	if (rc < 0)
+		return rc;
+
+	rc = regmap_read(chip->regmap, chip->base + USBIN_CMD_IL, &cmd);
+	if (rc < 0)
+		return rc;
+
+	smb_mask_icl_irq(chip, cmd & USBIN_SUSPEND_BIT);
+
+	return 0;
+}
+
 static int smb_probe(struct platform_device *pdev)
 {
 	struct power_supply_config supply_config = {};
@@ -1133,6 +1199,10 @@ static int smb_probe(struct platform_device *pdev)
 	chip->data = device_get_match_data(chip->dev);
 	if (!chip->data)
 		return -ENODEV;
+
+	rc = devm_mutex_init(chip->dev, &chip->suspend_lock);
+	if (rc)
+		return rc;
 
 	chip->icl_max_ua = 4800000;
 	device_property_read_u32(chip->dev, "input-current-limit-microamp",
@@ -1173,6 +1243,8 @@ static int smb_probe(struct platform_device *pdev)
 
 	supply_config.drv_data = chip;
 	supply_config.fwnode = dev_fwnode(&pdev->dev);
+	/* A new current limit is no reason to wake up; the cable is, see below */
+	supply_config.no_wakeup_source = true;
 
 	desc = devm_kzalloc_obj(chip->dev, *desc);
 	if (!desc)
@@ -1229,8 +1301,7 @@ static int smb_probe(struct platform_device *pdev)
 	if (rc < 0)
 		return rc;
 
-	rc = smb_init_irq(chip, &irq, "usbin-icl-change",
-			   smb_handle_usb_icl_change);
+	rc = smb_init_icl_irq(chip);
 	if (rc < 0)
 		return rc;
 	rc = smb_init_irq(chip, &irq, "wdog-bark", smb_handle_wdog_bark);
