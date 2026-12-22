@@ -1629,8 +1629,15 @@ static void a5xx_gpu_state_get_gpmu_regs(struct msm_gpu *gpu,
 static struct msm_gpu_state *a5xx_gpu_state_get(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
-	struct a5xx_gpu_state *a5xx_state = kzalloc_obj(*a5xx_state);
-	bool stalled = !!(gpu_read(gpu, REG_A5XX_RBBM_STATUS3) & BIT(24));
+	struct a5xx_gpu_state *a5xx_state;
+	bool stalled;
+
+	/* Reading the state of a hung A504 can reset the whole SoC */
+	if (adreno_is_a504(adreno_gpu))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	a5xx_state = kzalloc_obj(*a5xx_state);
+	stalled = !!(gpu_read(gpu, REG_A5XX_RBBM_STATUS3) & BIT(24));
 
 	if (!a5xx_state)
 		return ERR_PTR(-ENOMEM);
