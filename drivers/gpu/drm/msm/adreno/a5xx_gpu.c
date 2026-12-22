@@ -1028,6 +1028,13 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 	return 0;
 }
 
+static void a5xx_sw_reset(struct msm_gpu *gpu)
+{
+	gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 1);
+	gpu_read(gpu, REG_A5XX_RBBM_SW_RESET_CMD);
+	gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 0);
+}
+
 static void a5xx_recover(struct msm_gpu *gpu)
 {
 	int i;
@@ -1042,9 +1049,7 @@ static void a5xx_recover(struct msm_gpu *gpu)
 	if (hang_debug)
 		a5xx_dump(gpu);
 
-	gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 1);
-	gpu_read(gpu, REG_A5XX_RBBM_SW_RESET_CMD);
-	gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 0);
+	a5xx_sw_reset(gpu);
 	adreno_recover(gpu);
 }
 
@@ -1386,6 +1391,14 @@ static int a5xx_pm_resume(struct msm_gpu *gpu)
 
 	/* Adreno 505, 506, 508, 509, 510, 512 needs manual RBBM sus/res control */
 	if (!(adreno_is_a530(adreno_gpu) || adreno_is_a540(adreno_gpu))) {
+		/*
+		 * The GX domain is switched off by a work item after the GPU
+		 * has suspended, so it may still be on when the GPU resumes.
+		 * The CP then has its old read pointer, and would run what is
+		 * left in the ring from there up to the new write pointer.
+		 */
+		a5xx_sw_reset(gpu);
+
 		/* Halt the sp_input_clk at HM level */
 		gpu_write(gpu, REG_A5XX_RBBM_CLOCK_CNTL, 0x00000055);
 		a5xx_set_hwcg(gpu, true);
