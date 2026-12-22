@@ -1020,7 +1020,7 @@ static struct clk_rcg2 gfx3d_clk_src = {
 		.name = "gfx3d_clk_src",
 		.parent_data = gcc_gfx3d_data,
 		.num_parents = ARRAY_SIZE(gcc_gfx3d_data),
-		.ops = &clk_rcg2_ops,
+		.ops = &clk_rcg2_diag_ops,
 		.flags = CLK_SET_RATE_PARENT | CLK_OPS_PARENT_ENABLE,
 	}
 };

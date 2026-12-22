@@ -228,6 +228,8 @@ struct msm_gpu {
 	struct clk_bulk_data *grp_clks;
 	int nr_clocks;
 	struct clk *ebi1_clk, *core_clk, *rbbmtimer_clk;
+	struct icc_path *diag_path;
+	struct delayed_work diag_drop;
 	uint32_t fast_rate;
 
 	/* Hang and Inactivity Detection:

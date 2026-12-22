@@ -11,11 +11,13 @@
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
+#include <linux/moduleparam.h>
 #include <linux/pm_domain.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset-controller.h>
 #include <linux/slab.h>
+#include "clk-rcg.h"
 #include "gdsc.h"
 
 #define PWR_ON_MASK		BIT(31)
@@ -282,6 +284,80 @@ static void gdsc_retain_ff_on(struct gdsc *sc)
 	regmap_update_bits(sc->regmap, sc->gdscr, mask, mask);
 }
 
+/*
+ * Diagnostic, for the GPU's domains of the MSM8937 family only.
+ * gx_root: hold the root of gfx3d on from before GX is switched on until after
+ * it is off, as downstream's qcom,enable-root-clk does.
+ * gx_clk_dis_wait: CLK_DIS_WAIT of GX, 5 downstream.
+ * cx_after_gx: refuse to switch CX off while GX is on.
+ */
+#define DIAG_GX_GDSCR	0x5901c
+#define DIAG_CX_GDSCR	0x59044
+#define DIAG_GFX3D_CMD	0x59000
+#define DIAG_ROOT_EN	BIT(1)
+#define DIAG_ROOT_OFF	BIT(31)
+static bool gx_root;
+module_param(gx_root, bool, 0600);
+static unsigned int gx_clk_dis_wait = CLK_DIS_WAIT_VAL;
+module_param(gx_clk_dis_wait, uint, 0600);
+static bool cx_after_gx;
+module_param(cx_after_gx, bool, 0600);
+static unsigned int cx_refused;
+module_param(cx_refused, uint, 0400);
+
+static bool diag_is(struct gdsc *sc, unsigned int gdscr)
+{
+	return sc->gdscr == gdscr && !strncmp(sc->pd.name, "oxili_", 6);
+}
+
+static void diag_gx_prepare(struct gdsc *sc)
+{
+	u32 val;
+	int i;
+
+	if (!diag_is(sc, DIAG_GX_GDSCR))
+		return;
+
+	regmap_update_bits(sc->regmap, sc->gdscr, CLK_DIS_WAIT_MASK,
+			   (READ_ONCE(gx_clk_dis_wait) & 0xf) << CLK_DIS_WAIT_SHIFT);
+
+	if (!READ_ONCE(gx_root))
+		return;
+
+	WRITE_ONCE(gfx3d_root_held, true);
+	regmap_update_bits(sc->regmap, DIAG_GFX3D_CMD, DIAG_ROOT_EN, DIAG_ROOT_EN);
+	for (i = 0; i < TIMEOUT_US; i++) {
+		if (!regmap_read(sc->regmap, DIAG_GFX3D_CMD, &val) &&
+		    !(val & DIAG_ROOT_OFF))
+			return;
+		udelay(1);
+	}
+	pr_err("gfx3d: root did not turn on\n");
+}
+
+static void diag_gx_release(struct gdsc *sc)
+{
+	if (!diag_is(sc, DIAG_GX_GDSCR) || !READ_ONCE(gfx3d_root_held))
+		return;
+
+	WRITE_ONCE(gfx3d_root_held, false);
+	regmap_update_bits(sc->regmap, DIAG_GFX3D_CMD, DIAG_ROOT_EN, 0);
+}
+
+static bool diag_cx_must_stay(struct gdsc *sc)
+{
+	u32 val;
+
+	if (!READ_ONCE(cx_after_gx) || !diag_is(sc, DIAG_CX_GDSCR))
+		return false;
+
+	if (regmap_read(sc->regmap, DIAG_GX_GDSCR, &val) || !(val & PWR_ON_MASK))
+		return false;
+
+	cx_refused++;
+	return true;
+}
+
 static int gdsc_enable(struct generic_pm_domain *domain)
 {
 	struct gdsc *sc = domain_to_gdsc(domain);
@@ -295,6 +371,8 @@ static int gdsc_enable(struct generic_pm_domain *domain)
 		udelay(1);
 		gdsc_deassert_reset(sc);
 	}
+
+	diag_gx_prepare(sc);
 
 	if (sc->flags & CLAMP_IO) {
 		if (sc->flags & AON_RESET)
@@ -348,6 +426,11 @@ static int gdsc_disable(struct generic_pm_domain *domain)
 	if (sc->pwrsts == PWRSTS_ON)
 		return gdsc_assert_reset(sc);
 
+	if (diag_cx_must_stay(sc))
+		return -EBUSY;
+
+	diag_gx_prepare(sc);
+
 	/* Turn off HW trigger mode if supported */
 	if (sc->flags & HW_CTRL) {
 		ret = gdsc_hwctrl(sc, false);
@@ -385,6 +468,8 @@ static int gdsc_disable(struct generic_pm_domain *domain)
 
 	if (sc->flags & CLAMP_IO)
 		gdsc_assert_clamp_io(sc);
+
+	diag_gx_release(sc);
 
 	return 0;
 }

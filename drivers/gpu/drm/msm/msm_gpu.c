@@ -13,6 +13,8 @@
 #include "msm_gpu_trace.h"
 //#include "adreno/adreno_gpu.h"
 
+#include <linux/interconnect.h>
+#include <linux/moduleparam.h>
 #include <linux/string_helpers.h>
 #include <linux/devcoredump.h>
 #include <linux/sched/task.h>
@@ -56,8 +58,55 @@ static int disable_pwrrail(struct msm_gpu *gpu)
 	return 0;
 }
 
+/*
+ * Diagnostic: a DDR vote beside that of the OPP, in kBps, made before the clocks
+ * are switched on. After a suspend it stays for gpu_ddr_linger ms (0: dropped
+ * with the OPP's, below 0: kept), at the 320 MHz OPP's level or above.
+ */
+#define DIAG_DDR_OPP 1689600
+#define DIAG_DDR_MAX 7449600	/* downstream's highest level, 931.2 MHz */
+static unsigned int gpu_ddr_floor;
+module_param(gpu_ddr_floor, uint, 0600);
+static int gpu_ddr_linger;
+module_param(gpu_ddr_linger, int, 0600);
+
+static void diag_drop_worker(struct work_struct *work)
+{
+	struct msm_gpu *gpu = container_of(work, struct msm_gpu, diag_drop.work);
+
+	icc_set_bw(gpu->diag_path, 0, 0);
+}
+
+static void diag_vote(struct msm_gpu *gpu)
+{
+	u32 floor = min(READ_ONCE(gpu_ddr_floor), DIAG_DDR_MAX);
+
+	if (!gpu->diag_path)
+		return;
+
+	cancel_delayed_work_sync(&gpu->diag_drop);
+	if (READ_ONCE(gpu_ddr_linger))
+		floor = max(floor, DIAG_DDR_OPP);
+	icc_set_bw(gpu->diag_path, 0, floor);
+}
+
+static void diag_unvote(struct msm_gpu *gpu)
+{
+	int linger = READ_ONCE(gpu_ddr_linger);
+
+	if (!gpu->diag_path || linger < 0)
+		return;
+
+	if (linger)
+		schedule_delayed_work(&gpu->diag_drop, msecs_to_jiffies(linger));
+	else
+		icc_set_bw(gpu->diag_path, 0, 0);
+}
+
 static int enable_clk(struct msm_gpu *gpu)
 {
+	diag_vote(gpu);
+
 	if (gpu->core_clk && gpu->fast_rate)
 		dev_pm_opp_set_rate(&gpu->pdev->dev, gpu->fast_rate);
 
@@ -86,6 +135,7 @@ static int disable_clk(struct msm_gpu *gpu)
 		dev_pm_opp_set_rate(&gpu->pdev->dev, 0);
 		clk_set_rate(gpu->core_clk, 27000000);
 	}
+	diag_unvote(gpu);
 
 	if (gpu->rbbmtimer_clk)
 		clk_set_rate(gpu->rbbmtimer_clk, 0);
@@ -979,6 +1029,11 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	DBG("gpu_cx: %p", gpu->gpu_cx);
 	if (IS_ERR(gpu->gpu_cx))
 		gpu->gpu_cx = NULL;
+
+	INIT_DELAYED_WORK(&gpu->diag_drop, diag_drop_worker);
+	gpu->diag_path = devm_of_icc_get(&pdev->dev, "gfx-mem");
+	if (IS_ERR(gpu->diag_path))
+		gpu->diag_path = NULL;
 
 	platform_set_drvdata(pdev, &gpu->adreno_smmu);
 

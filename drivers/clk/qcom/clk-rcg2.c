@@ -4,6 +4,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/moduleparam.h>
 #include <linux/bitops.h>
 #include <linux/err.h>
 #include <linux/bug.h>
@@ -1345,9 +1346,15 @@ static int clk_rcg2_set_force_enable(struct clk_hw *hw)
 	return -ETIMEDOUT;
 }
 
+/* Diagnostic: gdsc.c holds the root of gfx3d on while the GX domain is on */
+bool gfx3d_root_held;
+
 static int clk_rcg2_clear_force_enable(struct clk_hw *hw)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+
+	if (READ_ONCE(gfx3d_root_held) && rcg->cmd_rcgr == 0x59000)
+		return 0;
 
 	return regmap_update_bits(rcg->clkr.regmap, rcg->cmd_rcgr + CMD_REG,
 					CMD_ROOT_EN, 0);
@@ -1601,6 +1608,110 @@ const struct clk_ops clk_rcg2_shared_no_init_park_ops = {
 	.set_rate_and_parent = clk_rcg2_shared_set_rate_and_parent,
 };
 EXPORT_SYMBOL_GPL(clk_rcg2_shared_no_init_park_ops);
+
+/*
+ * Diagnostic: clk_rcg2_ops, or clk_rcg2_shared_no_init_park_ops while
+ * gfx3d_shared is set. It can change at any time: an RCG that has been parked
+ * stays so until it is enabled or set directly. For one RCG only.
+ */
+static bool gfx3d_shared;
+module_param(gfx3d_shared, bool, 0600);
+static bool gfx3d_parked;
+
+static int clk_rcg2_diag_enable(struct clk_hw *hw)
+{
+	int ret;
+
+	if (!gfx3d_parked)
+		return 0;
+
+	ret = clk_rcg2_shared_enable(hw);
+	if (!ret)
+		gfx3d_parked = false;
+	return ret;
+}
+
+static void clk_rcg2_diag_disable(struct clk_hw *hw)
+{
+	if (!gfx3d_shared)
+		return;
+
+	clk_rcg2_shared_disable(hw);
+	gfx3d_parked = true;
+}
+
+static u8 clk_rcg2_diag_get_parent(struct clk_hw *hw)
+{
+	if (gfx3d_parked)
+		return __clk_rcg2_get_parent(hw, to_clk_rcg2(hw)->parked_cfg);
+
+	return clk_rcg2_get_parent(hw);
+}
+
+static unsigned long
+clk_rcg2_diag_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+{
+	if (gfx3d_parked)
+		return __clk_rcg2_recalc_rate(hw, parent_rate,
+					      to_clk_rcg2(hw)->parked_cfg);
+
+	return clk_rcg2_recalc_rate(hw, parent_rate);
+}
+
+static int clk_rcg2_diag_set_rate(struct clk_hw *hw, unsigned long rate,
+				  unsigned long parent_rate)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	int ret;
+
+	if (!gfx3d_shared) {
+		ret = __clk_rcg2_set_rate(hw, rate, CEIL);
+		if (!ret)
+			gfx3d_parked = false;
+		return ret;
+	}
+
+	if (!clk_hw_is_enabled(hw) && !gfx3d_parked) {
+		ret = regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG,
+				  &rcg->parked_cfg);
+		if (ret)
+			return ret;
+		gfx3d_parked = true;
+	}
+
+	return __clk_rcg2_shared_set_rate(hw, rate, parent_rate, CEIL);
+}
+
+static int clk_rcg2_diag_set_rate_and_parent(struct clk_hw *hw,
+		unsigned long rate, unsigned long parent_rate, u8 index)
+{
+	return clk_rcg2_diag_set_rate(hw, rate, parent_rate);
+}
+
+static int clk_rcg2_diag_set_parent(struct clk_hw *hw, u8 index)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+
+	if (gfx3d_parked) {
+		rcg->parked_cfg &= ~CFG_SRC_SEL_MASK;
+		rcg->parked_cfg |= rcg->parent_map[index].cfg << CFG_SRC_SEL_SHIFT;
+		return 0;
+	}
+
+	return clk_rcg2_set_parent(hw, index);
+}
+
+const struct clk_ops clk_rcg2_diag_ops = {
+	.enable = clk_rcg2_diag_enable,
+	.disable = clk_rcg2_diag_disable,
+	.get_parent = clk_rcg2_diag_get_parent,
+	.set_parent = clk_rcg2_diag_set_parent,
+	.recalc_rate = clk_rcg2_diag_recalc_rate,
+	.determine_rate = clk_rcg2_determine_rate,
+	.set_rate = clk_rcg2_diag_set_rate,
+	.set_rate_and_parent = clk_rcg2_diag_set_rate_and_parent,
+};
+EXPORT_SYMBOL_GPL(clk_rcg2_diag_ops);
 
 /* Common APIs to be used for DFS based RCGR */
 static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,

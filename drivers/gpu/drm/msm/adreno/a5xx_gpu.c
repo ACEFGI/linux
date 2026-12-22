@@ -5,6 +5,7 @@
 #include <linux/kernel.h>
 #include <linux/types.h>
 #include <linux/cpumask.h>
+#include <linux/moduleparam.h>
 #include <linux/firmware/qcom/qcom_pas.h>
 #include <linux/pm_opp.h>
 #include <linux/nvmem-consumer.h>
@@ -14,6 +15,11 @@
 #include "a5xx_gpu.h"
 
 extern bool hang_debug;
+
+/* Diagnostic: reset the core on each resume */
+static bool a5xx_resume_reset = true;
+module_param(a5xx_resume_reset, bool, 0600);
+
 static void a5xx_dump(struct msm_gpu *gpu);
 
 #define GPU_PAS_ID 13
@@ -1397,7 +1403,8 @@ static int a5xx_pm_resume(struct msm_gpu *gpu)
 		 * The CP then has its old read pointer, and would run what is
 		 * left in the ring from there up to the new write pointer.
 		 */
-		a5xx_sw_reset(gpu);
+		if (READ_ONCE(a5xx_resume_reset))
+			a5xx_sw_reset(gpu);
 
 		/* Halt the sp_input_clk at HM level */
 		gpu_write(gpu, REG_A5XX_RBBM_CLOCK_CNTL, 0x00000055);
