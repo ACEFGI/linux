@@ -499,6 +499,14 @@ static void wcn36xx_tx_start_ampdu(struct wcn36xx *wcn,
 	if (!conf_is_ht(&wcn->hw->conf))
 		return;
 
+	/*
+	 * Pronto v3 firmware stops delivering a TID at some point after its TX
+	 * block ack session starts, for seconds up to the end of the
+	 * association, in whatever order the session is set up.
+	 */
+	if (wcn->is_pronto_v3)
+		return;
+
 	sta = wcn36xx_priv_to_sta(sta_priv);
 
 	if (WARN_ON(!ieee80211_is_data_qos(hdr->frame_control)))
