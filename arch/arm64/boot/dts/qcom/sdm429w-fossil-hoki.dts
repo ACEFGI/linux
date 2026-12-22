@@ -247,6 +247,26 @@
 	};
 };
 
+/*
+ * TFA9897 speaker amplifier (stock: nxp_smartpa@34, which shares the bus with
+ * the unused NFC chip). Its reset (gpio68, active high) is held low; its
+ * interrupt (gpio73) is not used.
+ */
+&blsp1_i2c2 {
+	status = "okay";
+
+	speaker_amp: audio-codec@34 {
+		compatible = "nxp,tfa9897";
+		reg = <0x34>;
+		vddd-supply = <&pm660_l11>;
+		sound-name-prefix = "Speaker";
+		#sound-dai-cells = <0>;
+
+		pinctrl-0 = <&speaker_amp_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &blsp1_uart2 {
 	// DMA seems to cause issues when sending a lot of data at once
 	/delete-property/ dmas;
@@ -640,11 +660,19 @@
 	clock-frequency = <32768>;
 };
 
+&q6afedai {
+	dai@22 {
+		reg = <QUATERNARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+};
+
 /*
- * Microphones only: two digital mics on the internal digital codec
- * (DMIC1/DMIC2 on the dmic0 clock and data pins), captured through
- * TERTIARY_MI2S_TX into MultiMedia2. The mics run from L9, which is held on.
- * The speaker amplifier (on QUATERNARY_MI2S_RX) is not described yet.
+ * Two digital mics on the internal digital codec (DMIC1/DMIC2 on the dmic0
+ * clock and data pins), captured through TERTIARY_MI2S_TX into MultiMedia2.
+ * The mics run from L9, which is held on. MultiMedia1 plays to the speaker
+ * amplifier on QUATERNARY_MI2S_RX, once its mixer switch is on. The capture
+ * link comes first, so it is PCM device 0 with or without the speaker.
  */
 &sound {
 	model = "hoki";
@@ -652,8 +680,8 @@
 			"DMIC2", "Digital Mic2",
 			"MultiMedia2 Capture", "MM_UL2";
 
-	pinctrl-0 = <&cdc_dmic_default>;
-	pinctrl-1 = <&cdc_dmic_sleep>;
+	pinctrl-0 = <&cdc_dmic_default>, <&quat_mi2s_default>;
+	pinctrl-1 = <&cdc_dmic_sleep>, <&quat_mi2s_sleep>;
 	pinctrl-names = "default", "sleep";
 
 	status = "okay";
@@ -663,6 +691,30 @@
 
 		cpu {
 			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	quaternary-mi2s-dai-link {
+		link-name = "Quaternary MI2S";
+
+		cpu {
+			sound-dai = <&q6afedai QUATERNARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&speaker_amp>;
 		};
 	};
 
@@ -745,6 +797,38 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+	};
+
+	/* stock quat_mi2s_{active,sleep} and quat_mi2s_din_{active,sleep} */
+	quat_mi2s_default: quat-mi2s-default-state {
+		pins = "gpio12", "gpio13", "gpio94", "gpio95";
+		function = "sec_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	quat_mi2s_sleep: quat-mi2s-sleep-state {
+		pins = "gpio12", "gpio13", "gpio94", "gpio95";
+		function = "sec_mi2s";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	speaker_amp_default: speaker-amp-default-state {
+		reset-pins {
+			pins = "gpio68";
+			function = "gpio";
+			drive-strength = <4>;
+			bias-disable;
+			output-low;
+		};
+
+		irq-pins {
+			pins = "gpio73";
+			function = "gpio";
+			drive-strength = <4>;
+			bias-disable;
+		};
 	};
 
 	ts_int_default: ts-int-default-state {
