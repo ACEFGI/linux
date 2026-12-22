@@ -56,14 +56,15 @@ module_param(modeset, bool, 0600);
 
 /*
  * separate_gpu_kms (tristate):
- *   -1 (default): decide automatically based on hardware topology. Split devices
+ *   -1: decide automatically based on hardware topology. Split devices
  *                 if there is more than one GPU or more than one display master.
  *    0: force single DRM device (bind display + GPU)
- *    1: force separate DRM devices
+ *    1 (default): force separate DRM devices, so that a GPU that fails cannot
+ *                 take the display with it
  */
-static int separate_gpu_kms = -1;
+static int separate_gpu_kms = 1;
 MODULE_PARM_DESC(separate_gpu_kms,
-		 "Use separate DRM device for the GPU (-1=auto (default), 0=single DRM device, 1=separate DRM devices)");
+		 "Use separate DRM device for the GPU (-1=auto, 0=single DRM device, 1=separate DRM devices (default))");
 module_param(separate_gpu_kms, int, 0400);
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
