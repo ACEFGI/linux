@@ -176,6 +176,33 @@
 &adsp {
 	firmware-name = "qcom/sdm429w/hoki/adsp.mdt";
 	status = "okay";
+
+	smd-edge {
+		/*
+		 * The way to the sensor domain, which owns every sensor. Stock's
+		 * stream IDs; as on msm8916 they are not translated: the IOMMU
+		 * driver has no context for them.
+		 */
+		fastrpc {
+			compatible = "qcom,fastrpc";
+			qcom,smd-channels = "fastrpcsmd-apps-dsp";
+			label = "adsp";
+			qcom,non-secure-domain;
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			cb@8 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <8>;
+			};
+
+			cb@9 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <9>;
+			};
+		};
+	};
 };
 
 &adsp_mem {
