@@ -484,6 +484,13 @@ static void recover_worker(struct kthread_work *work)
 
 	DRM_DEV_ERROR(dev->dev, "%s: hangcheck recover!\n", gpu->name);
 
+	/*
+	 * A GPU that ran old commands again has written an old fence. There is
+	 * no submit for the one after it, and nothing would ever be recovered.
+	 */
+	if (fence_before(cur_ring->memptrs->fence, cur_ring->fctx->completed_fence))
+		cur_ring->memptrs->fence = cur_ring->fctx->completed_fence;
+
 	submit = find_submit(cur_ring, cur_ring->memptrs->fence + 1);
 
 	/*

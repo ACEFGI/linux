@@ -696,6 +696,10 @@ int adreno_hw_init(struct msm_gpu *gpu)
 		if (fence_before(ring->fctx->last_fence, ring->memptrs->fence)) {
 			ring->memptrs->fence = ring->fctx->last_fence;
 		}
+
+		/* Nor may it take back what has completed. */
+		if (fence_before(ring->memptrs->fence, ring->fctx->completed_fence))
+			ring->memptrs->fence = ring->fctx->completed_fence;
 	}
 
 	return 0;
