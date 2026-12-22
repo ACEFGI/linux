@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
  * Fossil Gen 6 (hoki) with the native display path described: MDSS, DSI0
- * with the 12nm PHY and the AUO panel.
+ * with the 12nm PHY and the AUO panel, and the Adreno 504.
  *
  * With this DTB drm/msm takes the display over from simpledrm. Its MDSS
  * reset ends the scanout the bootloader left running, so the interconnect
  * votes may drop from then on; the command-mode panel keeps the last picture
  * in its own RAM until the first modeset.
  *
- * The GPU stays disabled: it needs microcode from the root file system, and
- * the display does not depend on it. Enabled in the DT but without a bound
- * driver, it would hold back the sync_state of GCC and of the interconnects.
+ * The GPU is a DRM device of its own, so the display works without it. Its
+ * driver binds without the microcode, which is all that the sync_state of GCC
+ * and of the interconnects waits for, and loads the microcode from the root
+ * file system when the GPU is first opened.
  */
 #include "sdm429w-fossil-hoki.dts"
 
@@ -27,6 +28,10 @@
 };
 
 &mdss_dsi0_phy {
+	status = "okay";
+};
+
+&gpu {
 	status = "okay";
 };
 
