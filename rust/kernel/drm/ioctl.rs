@@ -71,6 +71,14 @@ pub mod internal {
     pub use bindings::drm_file;
     pub use bindings::drm_ioctl_desc;
 
+    /// What stands in the table for a number that has no ioctl. DRM refuses it with `EINVAL`.
+    pub const NO_IOCTL: drm_ioctl_desc = drm_ioctl_desc {
+        cmd: 0,
+        flags: 0,
+        func: None,
+        name: core::ptr::null(),
+    };
+
     /// Cast an [`Ioctl`] DRM device pointer to [`Registered`], preserving the driver type
     /// parameter `T`.
     ///
@@ -89,6 +97,8 @@ pub mod internal {
 /// Each entry in the list should have the form:
 ///
 /// `(ioctl_number, argument_type, flags, user_callback),`
+///
+/// The entries are in the order of their numbers, which may leave numbers out.
 ///
 /// `argument_type` is the type name within the `bindings` crate.
 /// `user_callback` should have the following prototype:
@@ -115,21 +125,27 @@ macro_rules! declare_drm_ioctls {
     ( $(($cmd:ident, $struct:ident, $flags:expr, $func:expr)),* $(,)? ) => {
         const IOCTLS: &'static [$crate::drm::ioctl::DrmIoctlDescriptor] = {
             use $crate::uapi::*;
-            const _:() = {
+            const COUNT: usize = {
                 let i: u32 = $crate::uapi::DRM_COMMAND_BASE;
-                // Assert that all the IOCTLs are in the right order and there are no gaps,
-                // and that the size of the specified type is correct.
+                // Assert that all the IOCTLs are in the right order, and that the size of the
+                // specified type is correct.
                 $(
                     let cmd: u32 = $crate::macros::concat_idents!(DRM_IOCTL_, $cmd);
-                    ::core::assert!(i == $crate::ioctl::_IOC_NR(cmd));
+                    ::core::assert!(i <= $crate::ioctl::_IOC_NR(cmd));
                     ::core::assert!(core::mem::size_of::<$crate::uapi::$struct>() ==
                                     $crate::ioctl::_IOC_SIZE(cmd));
-                    let i: u32 = i + 1;
+                    let i: u32 = $crate::ioctl::_IOC_NR(cmd) + 1;
                 )*
+                (i - $crate::uapi::DRM_COMMAND_BASE) as usize
             };
 
-            let ioctls = &[$(
-                $crate::drm::ioctl::internal::drm_ioctl_desc {
+            const TABLE: [$crate::drm::ioctl::DrmIoctlDescriptor; COUNT] = {
+                #[allow(unused_mut)]
+                let mut table = [$crate::drm::ioctl::internal::NO_IOCTL; COUNT];
+                $(
+                    let cmd: u32 = $crate::macros::concat_idents!(DRM_IOCTL_, $cmd);
+                    let place = $crate::ioctl::_IOC_NR(cmd) - $crate::uapi::DRM_COMMAND_BASE;
+                    table[place as usize] = $crate::drm::ioctl::internal::drm_ioctl_desc {
                     cmd: $crate::macros::concat_idents!(DRM_IOCTL_, $cmd) as u32,
                     func: {
                         #[allow(non_snake_case)]
@@ -209,9 +225,11 @@ macro_rules! declare_drm_ioctls {
                     name: $crate::str::as_char_ptr_in_const_context(
                         $crate::c_str!(::core::stringify!($cmd)),
                     ),
-                }
-            ),*];
-            ioctls
+                };
+                )*
+                table
+            };
+            &TABLE
         };
     };
 }
