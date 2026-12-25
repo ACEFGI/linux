@@ -80,6 +80,7 @@ unsafe impl<T: Driver> driver::RegistrationOps for Adapter<T> {
             (*pdrv.get()).shutdown = Some(Self::shutdown_callback);
             (*pdrv.get()).driver.pm = &Self::PM_OPS;
             (*pdrv.get()).driver.of_match_table = of_table;
+            (*pdrv.get()).driver.suppress_bind_attrs = T::SUPPRESS_BIND_ATTRS;
             (*pdrv.get()).driver.acpi_match_table = acpi_table;
         }
 
@@ -285,6 +286,9 @@ pub trait Driver {
 
     /// The table of ACPI device ids supported by the driver.
     const ACPI_ID_TABLE: Option<acpi::IdTable<Self::IdInfo>> = None;
+
+    /// Keeps user space from unbinding the driver, and from binding it by hand.
+    const SUPPRESS_BIND_ATTRS: bool = false;
 
     /// Platform driver probe.
     ///
