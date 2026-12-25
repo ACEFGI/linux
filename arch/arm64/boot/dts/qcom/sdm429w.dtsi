@@ -21,42 +21,30 @@
 };
 
 /*
- * The GPU has no rail of its own: it runs on CX, so its OPPs' required-opps
- * vote CX corners (downstream votes them from the gfx3d clock instead).
+ * The GPU and the unit that translates its addresses are one device: the unit
+ * has to be on before the GPU does anything and until it does nothing more.
+ *
+ * The GPU has no rail of its own but runs on CX. It has one speed, so there is
+ * no table of them.
  */
 &gpu {
-	power-domains = <&gcc OXILI_GX_GDSC>, <&rpmpd SDM429W_VDDCX>;
-	power-domain-names = "gx", "cx";
+	reg = <0x01c00000 0x40000>, <0x01c48000 0x1000>;
+	reg-names = "kgsl_3d0_reg_memory", "mmu";
+	interrupts = <GIC_SPI 33 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 225 IRQ_TYPE_LEVEL_HIGH>;
+	interrupt-names = "kgsl_3d0_irq", "mmu";
+	power-domains = <&gcc OXILI_GX_GDSC>,
+			<&gcc MSM8937_OXILI_CX_GDSC>,
+			<&rpmpd SDM429W_VDDCX>;
+	power-domain-names = "gx", "oxili_cx", "cx";
+	/delete-property/ iommus;
+	/delete-property/ operating-points-v2;
 };
 
-/*
- * The SDM429W downstream kgsl table has only two GPU levels:
- * 320 MHz and 19.2 MHz.
- */
-&gpu_opp_table {
-	/delete-node/ opp-216000000;
-	/delete-node/ opp-300000000;
-	/delete-node/ opp-375000000;
-	/delete-node/ opp-400000000;
-	/delete-node/ opp-450000000;
+/delete-node/ &gpu_opp_table;
 
-	/*
-	 * Bus votes of the downstream "grp3d" client: 19.2 MHz votes nothing,
-	 * 320 MHz votes 1689600 kBps peak (BIMC 211.2 MHz) on OXILI -> EBI.
-	 * The first OPP must carry opp-peak-kBps even though it is zero: the
-	 * OPP core looks only at the first OPP to decide whether the table
-	 * has bandwidth at all.
-	 */
-	opp-19200000 {
-		opp-peak-kBps = <0>;
-	};
-
-	opp-320000000 {
-		opp-hz = /bits/ 64 <320000000>;
-		opp-supported-hw = <0xff>;
-		required-opps = <&rpmpd_opp_nom>;
-		opp-peak-kBps = <1689600>;
-	};
+&adreno_smmu {
+	status = "disabled";
 };
 
 /*
