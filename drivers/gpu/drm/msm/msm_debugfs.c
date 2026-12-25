@@ -20,6 +20,7 @@
 #include "msm_debugfs.h"
 #include "disp/msm_disp_snapshot.h"
 
+#ifdef CONFIG_DRM_MSM_GPU
 /*
  * GPU Snapshot:
  */
@@ -116,6 +117,7 @@ static const struct file_operations msm_gpu_fops = {
 	.llseek = seq_lseek,
 	.release = msm_gpu_release,
 };
+#endif
 
 #ifdef CONFIG_DRM_MSM_KMS
 static int msm_fb_show(struct seq_file *m, void *arg)
@@ -259,6 +261,7 @@ DEFINE_DEBUGFS_ATTRIBUTE(shrink_fops,
 			 shrink_get, shrink_set,
 			 "0x%08llx\n");
 
+#ifdef CONFIG_DRM_MSM_GPU
 /*
  * Return the number of microseconds to wait until stall-on-fault is
  * re-enabled. If 0 then it is already enabled or will be re-enabled on the
@@ -288,6 +291,7 @@ stall_reenable_time_get(void *data, u64 *val)
 DEFINE_DEBUGFS_ATTRIBUTE(stall_reenable_time_fops,
 			 stall_reenable_time_get, NULL,
 			 "%lld\n");
+#endif
 
 static int msm_gem_show(struct seq_file *m, void *arg)
 {
@@ -323,6 +327,7 @@ static struct drm_info_list msm_debugfs_list[] = {
 		{ "mm", msm_mm_show },
 };
 
+#ifdef CONFIG_DRM_MSM_GPU
 static int late_init_minor(struct drm_minor *minor)
 {
 	struct drm_device *dev;
@@ -386,6 +391,14 @@ static void msm_debugfs_gpu_init(struct drm_minor *minor)
 	debugfs_create_u32("downdifferential",0600, gpu_devfreq,
 			   &priv->gpu_devfreq_config.downdifferential);
 }
+#else
+int msm_debugfs_late_init(struct drm_device *dev)
+{
+	return 0;
+}
+
+static void msm_debugfs_gpu_init(struct drm_minor *minor) {}
+#endif
 
 void msm_debugfs_init(struct drm_minor *minor)
 {

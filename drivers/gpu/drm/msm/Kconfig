@@ -34,9 +34,17 @@ config DRM_MSM
 	help
 	  DRM/KMS driver for MSM/snapdragon.
 
+config DRM_MSM_GPU
+	bool "Adreno GPU support in MSM DRM driver"
+	depends on DRM_MSM
+	default y
+	help
+	  Drive the Adreno GPU too. Say N if another driver does, or if
+	  only the display is used.
+
 config DRM_MSM_GPU_STATE
 	bool
-	depends on DRM_MSM && (DEBUG_FS || DEV_COREDUMP)
+	depends on DRM_MSM_GPU && (DEBUG_FS || DEV_COREDUMP)
 	default y
 
 config DRM_MSM_GPU_SUDO

@@ -697,10 +697,54 @@ static inline void gpu_write64(struct msm_gpu *gpu, u32 reg, u64 val)
 int msm_gpu_pm_suspend(struct msm_gpu *gpu);
 int msm_gpu_pm_resume(struct msm_gpu *gpu);
 
+#ifdef CONFIG_DRM_MSM_GPU
 void msm_gpu_show_fdinfo(struct msm_gpu *gpu, struct msm_context *ctx,
 			 struct drm_printer *p);
 
 int msm_submitqueue_init(struct drm_device *drm, struct msm_context *ctx);
+void msm_submitqueue_close(struct msm_context *ctx);
+int msm_context_set_sysprof(struct msm_context *ctx, struct msm_gpu *gpu, int sysprof);
+void __msm_context_destroy(struct kref *kref);
+void msm_devfreq_boost(struct msm_gpu *gpu, unsigned factor);
+
+struct drm_gpuvm *
+msm_gpu_create_private_vm(struct msm_gpu *gpu, struct task_struct *task,
+			  bool kernel_managed);
+
+struct msm_gpu *adreno_load_gpu(struct drm_device *dev);
+bool adreno_has_gpu(struct device_node *node);
+void __init adreno_register(void);
+void __exit adreno_unregister(void);
+#else
+static inline void msm_gpu_show_fdinfo(struct msm_gpu *gpu, struct msm_context *ctx,
+				       struct drm_printer *p) {}
+static inline int msm_submitqueue_init(struct drm_device *drm, struct msm_context *ctx)
+{
+	return 0;
+}
+static inline void msm_submitqueue_close(struct msm_context *ctx) {}
+static inline int msm_context_set_sysprof(struct msm_context *ctx, struct msm_gpu *gpu,
+					  int sysprof)
+{
+	return 0;
+}
+static inline void __msm_context_destroy(struct kref *kref)
+{
+	kfree(container_of(kref, struct msm_context, ref));
+}
+static inline void msm_devfreq_boost(struct msm_gpu *gpu, unsigned factor) {}
+static inline struct drm_gpuvm *
+msm_gpu_create_private_vm(struct msm_gpu *gpu, struct task_struct *task,
+			  bool kernel_managed)
+{
+	return NULL;
+}
+static inline struct msm_gpu *adreno_load_gpu(struct drm_device *dev) { return NULL; }
+static inline bool adreno_has_gpu(struct device_node *node) { return false; }
+static inline void adreno_register(void) {}
+static inline void adreno_unregister(void) {}
+#endif
+
 struct msm_gpu_submitqueue *msm_submitqueue_get(struct msm_context *ctx,
 		u32 id);
 int msm_submitqueue_create(struct drm_device *drm,
@@ -709,12 +753,8 @@ int msm_submitqueue_create(struct drm_device *drm,
 int msm_submitqueue_query(struct drm_device *drm, struct msm_context *ctx,
 		struct drm_msm_submitqueue_query *args);
 int msm_submitqueue_remove(struct msm_context *ctx, u32 id);
-void msm_submitqueue_close(struct msm_context *ctx);
 
 void msm_submitqueue_destroy(struct kref *kref);
-
-int msm_context_set_sysprof(struct msm_context *ctx, struct msm_gpu *gpu, int sysprof);
-void __msm_context_destroy(struct kref *kref);
 
 static inline void msm_context_put(struct msm_context *ctx)
 {
@@ -732,7 +772,6 @@ void msm_devfreq_init(struct msm_gpu *gpu);
 void msm_devfreq_cleanup(struct msm_gpu *gpu);
 void msm_devfreq_resume(struct msm_gpu *gpu);
 void msm_devfreq_suspend(struct msm_gpu *gpu);
-void msm_devfreq_boost(struct msm_gpu *gpu, unsigned factor);
 void msm_devfreq_active(struct msm_gpu *gpu);
 void msm_devfreq_idle(struct msm_gpu *gpu);
 
@@ -745,16 +784,7 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 		struct msm_gpu *gpu, const struct msm_gpu_funcs *funcs,
 		const char *name, struct msm_gpu_config *config);
 
-struct drm_gpuvm *
-msm_gpu_create_private_vm(struct msm_gpu *gpu, struct task_struct *task,
-			  bool kernel_managed);
-
 void msm_gpu_cleanup(struct msm_gpu *gpu);
-
-struct msm_gpu *adreno_load_gpu(struct drm_device *dev);
-bool adreno_has_gpu(struct device_node *node);
-void __init adreno_register(void);
-void __exit adreno_unregister(void);
 
 static inline void msm_submitqueue_put(struct msm_gpu_submitqueue *queue)
 {

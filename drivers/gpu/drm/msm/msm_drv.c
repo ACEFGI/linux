@@ -125,6 +125,9 @@ static bool msm_separate_gpu_kms_auto(void)
 
 bool msm_separate_gpu_kms_components(void)
 {
+	if (!IS_ENABLED(CONFIG_DRM_MSM_GPU))
+		return true;
+
 	if (msm_count_gpus() == 0)
 		return true;
 
@@ -369,6 +372,7 @@ static void msm_postclose(struct drm_device *dev, struct drm_file *file)
 	context_close(ctx);
 }
 
+#ifdef CONFIG_DRM_MSM_GPU
 /*
  * DRM ioctls:
  */
@@ -885,6 +889,7 @@ static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_VM_BIND,      msm_ioctl_vm_bind,      DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_PERFCNTR_CONFIG,   msm_ioctl_perfcntr_config,    DRM_RENDER_ALLOW),
 };
+#endif
 
 static void msm_show_fdinfo(struct drm_printer *p, struct drm_file *file)
 {
@@ -918,6 +923,7 @@ static const struct file_operations fops = {
 		DRIVER_MODESET | \
 		0 )
 
+#ifdef CONFIG_DRM_MSM_GPU
 static const struct drm_driver msm_driver = {
 	.driver_features    = DRIVER_FEATURES_GPU | DRIVER_FEATURES_KMS,
 	.open               = msm_open,
@@ -940,6 +946,7 @@ static const struct drm_driver msm_driver = {
 	.minor              = MSM_VERSION_MINOR,
 	.patchlevel         = MSM_VERSION_PATCHLEVEL,
 };
+#endif
 
 static const struct drm_driver msm_kms_driver = {
 	.driver_features    = DRIVER_FEATURES_KMS,
@@ -961,6 +968,7 @@ static const struct drm_driver msm_kms_driver = {
 	.patchlevel         = MSM_VERSION_PATCHLEVEL,
 };
 
+#ifdef CONFIG_DRM_MSM_GPU
 static const struct drm_driver msm_gpu_driver = {
 	.driver_features    = DRIVER_FEATURES_GPU,
 	.open               = msm_open,
@@ -979,6 +987,7 @@ static const struct drm_driver msm_gpu_driver = {
 	.minor              = MSM_VERSION_MINOR,
 	.patchlevel         = MSM_VERSION_PATCHLEVEL,
 };
+#endif
 
 /*
  * Componentized driver support:
@@ -1114,11 +1123,11 @@ static int add_gpu_components(struct device *dev,
 
 static int msm_drm_bind(struct device *dev)
 {
-	return msm_drm_init(dev,
-			    msm_separate_gpu_kms_components() ?
-				    &msm_kms_driver :
-				    &msm_driver,
-			    NULL);
+#ifdef CONFIG_DRM_MSM_GPU
+	if (!msm_separate_gpu_kms_components())
+		return msm_drm_init(dev, &msm_driver, NULL);
+#endif
+	return msm_drm_init(dev, &msm_kms_driver, NULL);
 }
 
 static void msm_drm_unbind(struct device *dev)
@@ -1174,6 +1183,7 @@ int msm_drv_probe(struct device *master_dev,
 	return 0;
 }
 
+#ifdef CONFIG_DRM_MSM_GPU
 int msm_gpu_probe(struct platform_device *pdev,
 		  const struct component_ops *ops)
 {
@@ -1201,6 +1211,7 @@ void msm_gpu_remove(struct platform_device *pdev,
 {
 	msm_drm_uninit(&pdev->dev, ops);
 }
+#endif
 
 static int __init msm_drm_register(void)
 {

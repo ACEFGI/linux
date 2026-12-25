@@ -700,6 +700,7 @@ static const struct drm_gpuvm_ops msm_gpuvm_ops = {
 	.sm_step_unmap = msm_gem_vm_sm_step_unmap,
 };
 
+#ifdef CONFIG_DRM_MSM_GPU
 static struct dma_fence *
 msm_vma_job_run(struct drm_sched_job *_job)
 {
@@ -795,6 +796,7 @@ static const struct drm_sched_backend_ops msm_vm_bind_ops = {
 	.run_job = msm_vma_job_run,
 	.free_job = msm_vma_job_free
 };
+#endif
 
 /**
  * msm_gem_vm_create() - Create and initialize a &msm_gem_vm
@@ -840,6 +842,7 @@ msm_gem_vm_create(struct drm_device *drm, struct msm_mmu *mmu, const char *name,
 		goto err_free_vm;
 	}
 
+#ifdef CONFIG_DRM_MSM_GPU
 	if (!managed) {
 		struct drm_sched_init_args args = {
 			.ops = &msm_vm_bind_ops,
@@ -856,6 +859,12 @@ msm_gem_vm_create(struct drm_device *drm, struct msm_mmu *mmu, const char *name,
 
 		init_waitqueue_head(&vm->prealloc_throttle.wait);
 	}
+#else
+	if (!managed) {
+		ret = -EOPNOTSUPP;
+		goto err_free_dummy;
+	}
+#endif
 
 	drm_gpuvm_init(&vm->base, name, flags, drm, dummy_gem,
 		       va_start, va_size, 0, 0, &msm_gpuvm_ops);
@@ -955,7 +964,7 @@ msm_gem_vm_close(struct drm_gpuvm *gpuvm)
 	drm_exec_fini(&exec);
 }
 
-
+#ifdef CONFIG_DRM_MSM_GPU
 static struct msm_vm_bind_job *
 vm_bind_job_create(struct drm_device *dev, struct drm_file *file, struct drm_gpuvm *vm,
 		   struct msm_gpu_submitqueue *queue, uint32_t nr_ops)
@@ -1635,3 +1644,4 @@ out_post_unlock:
 
 	return ret;
 }
+#endif /* CONFIG_DRM_MSM_GPU */

@@ -431,7 +431,11 @@ static inline int msm_count_mdss(void) { return 0; }
 void msm_framebuffer_describe(struct drm_framebuffer *fb, struct seq_file *m);
 int msm_debugfs_late_init(struct drm_device *dev);
 int msm_rd_debugfs_init(struct drm_minor *minor);
+#ifdef CONFIG_DRM_MSM_GPU
 void msm_rd_debugfs_cleanup(struct msm_drm_private *priv);
+#else
+static inline void msm_rd_debugfs_cleanup(struct msm_drm_private *priv) {}
+#endif
 __printf(3, 4)
 void msm_rd_dump_submit(struct msm_rd_state *rd, struct msm_gem_submit *submit,
 		const char *fmt, ...);
