@@ -435,11 +435,36 @@ impl<'a, T: ThreadedHandler> ThreadedRegistration<'a, T> {
         &self.handler
     }
 
+    /// Returns what wakes the handler thread without an interrupt.
+    pub fn waker(&self) -> ThreadWaker {
+        ThreadWaker {
+            irq: self.request.irq,
+            cookie: core::ptr::from_ref(self) as usize,
+        }
+    }
+
     /// Wait for pending IRQ handlers on other CPUs.
     #[inline]
     pub fn synchronize(&self) {
         // SAFETY: `self.request.irq` is a valid registered IRQ number (type invariant).
         unsafe { bindings::synchronize_irq(self.request.irq) };
+    }
+}
+
+/// Wakes the thread of a [`ThreadedRegistration`], from any context.
+///
+/// It may outlive the registration, and does nothing from then on.
+pub struct ThreadWaker {
+    irq: u32,
+    cookie: usize,
+}
+
+impl ThreadWaker {
+    /// Has the thread call [`ThreadedHandler::handle_threaded`].
+    pub fn wake(&self) {
+        // SAFETY: The cookie is only compared with those of the handlers of the interrupt, and
+        // nothing happens if none has it.
+        unsafe { bindings::irq_wake_thread(self.irq, self.cookie as *mut c_void) };
     }
 }
 

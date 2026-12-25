@@ -19,6 +19,6 @@ mod request;
 pub use flags::Flags;
 
 pub use request::{
-    Handler, IrqRequest, IrqReturn, Registration, ThreadedHandler, ThreadedIrqReturn,
+    Handler, IrqRequest, IrqReturn, Registration, ThreadWaker, ThreadedHandler, ThreadedIrqReturn,
     ThreadedRegistration,
 };
