@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0
+
+config DRM_ADRENO504
+	bool "Adreno 504 GPU (Rust)"
+	depends on DRM=y && RUST && ARM64 && MMU
+	depends on !DRM_MSM_GPU
+	depends on COMMON_CLK && INTERCONNECT && PM_GENERIC_DOMAINS_OF
+	depends on IOMMU_SUPPORT
+	depends on QCOM_SCM=y
+	select IOMMU_IO_PGTABLE_LPAE
+	select RUST_DRM_GEM_SHMEM_HELPER
+	select RUST_FW_LOADER_ABSTRACTIONS
+	select SYNC_FILE
+	help
+	  Driver for the Adreno 504 GPU of the SDA429W, in place of the GPU part
+	  of the msm driver. Mesa's freedreno uses it through the same interface.
+
+	  It handles the GPU's own translation unit too, which therefore needs a
+	  node without an iommu driver.

@@ -61,6 +61,7 @@
 #include <linux/fdtable.h>
 #include <linux/file.h>
 #include <linux/firmware.h>
+#include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/fwctl.h>
 #include <linux/fs.h>
 #include <linux/gpio/consumer.h>
@@ -97,6 +98,7 @@
 #include <linux/security.h>
 #include <linux/serdev.h>
 #include <linux/slab.h>
+#include <linux/sync_file.h>
 #include <linux/sys_soc.h>
 #include <linux/task_work.h>
 #include <linux/tracepoint.h>
