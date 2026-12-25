@@ -262,3 +262,60 @@ impl IoPageTable<'_, ARM64LPAES1> {
         unsafe { (*self.raw_cfg()).__bindgen_anon_1.arm_lpae_s1_cfg.mair }
     }
 }
+
+/// The `ARM_32_LPAE_S1` page table format.
+pub enum ARM32LPAES1 {}
+
+impl IoPageTableFmt for ARM32LPAES1 {
+    const FORMAT: io_pgtable_fmt = bindings::io_pgtable_fmt_ARM_32_LPAE_S1 as io_pgtable_fmt;
+}
+
+/// The fields of the translation control register that depend on the page table.
+#[derive(Clone, Copy)]
+#[expect(missing_docs)]
+pub struct Tcr {
+    pub ips: u32,
+    pub tg: u32,
+    pub sh: u32,
+    pub orgn: u32,
+    pub irgn: u32,
+    pub tsz: u32,
+}
+
+impl IoPageTable<'_, ARM32LPAES1> {
+    /// Access the `ttbr` field of the configuration.
+    ///
+    /// This is the physical address of the page table, which may be passed to the device that
+    /// needs to use it.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the device stops using the page table before dropping it.
+    #[inline]
+    pub unsafe fn ttbr(&self) -> u64 {
+        // SAFETY: `arm_lpae_s1_cfg` is the right cfg type for `ARM32LPAES1`.
+        unsafe { (*self.raw_cfg()).__bindgen_anon_1.arm_lpae_s1_cfg.ttbr }
+    }
+
+    /// Access the `mair` field of the configuration.
+    #[inline]
+    pub fn mair(&self) -> u64 {
+        // SAFETY: `arm_lpae_s1_cfg` is the right cfg type for `ARM32LPAES1`.
+        unsafe { (*self.raw_cfg()).__bindgen_anon_1.arm_lpae_s1_cfg.mair }
+    }
+
+    /// Access the `tcr` field of the configuration.
+    #[inline]
+    pub fn tcr(&self) -> Tcr {
+        // SAFETY: `arm_lpae_s1_cfg` is the right cfg type for `ARM32LPAES1`.
+        let tcr = unsafe { &(*self.raw_cfg()).__bindgen_anon_1.arm_lpae_s1_cfg.tcr };
+        Tcr {
+            ips: tcr.ips(),
+            tg: tcr.tg(),
+            sh: tcr.sh(),
+            orgn: tcr.orgn(),
+            irgn: tcr.irgn(),
+            tsz: tcr.tsz(),
+        }
+    }
+}
