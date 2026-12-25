@@ -168,6 +168,9 @@ impl<T: DriverObject> Object<T> {
         //   `Object<T>`
         let this = unsafe { container_of!(Opaque::cast_from(base), Self, obj) }.cast_mut();
 
+        // SAFETY: `this` is valid as verified above, and only dropped at the end of this function.
+        unsafe { &(*this).inner }.release();
+
         // We need to drop `sgt_res` first, since doing so requires that the GEM object is still
         // alive.
         // SAFETY:
@@ -246,6 +249,12 @@ impl<T: DriverObject> Object<T> {
         unsafe { bindings::drm_gem_shmem_vunmap_locked(self.as_raw_shmem(), &mut map) };
     }
 
+    /// Whether the memory of this object is that of a dma-buf of another device.
+    pub fn is_imported(&self) -> bool {
+        // SAFETY: The object is valid, and `import_attach` is set before it is first shared.
+        unsafe { !(*self.as_raw()).import_attach.is_null() }
+    }
+
     /// Creates and returns a virtual kernel memory mapping for this object.
     #[inline]
     pub fn vmap<const SIZE: usize>(&self) -> Result<VMapRef<'_, T, SIZE>> {
@@ -265,6 +274,12 @@ impl<T: DriverObject> Object<T> {
         let parent = self.dev().as_ref();
         if dev.as_raw() != parent.as_ref().as_raw() {
             return Err(EINVAL);
+        }
+
+        if self.is_imported() {
+            // SAFETY: `drm_gem_shmem_prime_import_sg_table()` set the table, which stays until the
+            // object is freed.
+            return Ok(unsafe { scatterlist::SGTable::from_raw((*self.as_raw_shmem()).sgt) });
         }
 
         let sgt_res = 'out: {
@@ -293,6 +308,50 @@ impl<T: DriverObject> Object<T> {
         Ok(sgt_res.access(dev)?)
     }
 
+    /// Allocates an object that `drm_gem_shmem_init()` or its like has yet to initialize.
+    fn alloc(
+        dev: &Device<T::Driver>,
+        size: usize,
+        parent_resv_obj: Option<&Self>,
+        args: T::Args,
+    ) -> Result<Pin<KBox<Self>>> {
+        let new = KBox::try_pin_init(
+            try_pin_init!(Self {
+                obj <- Opaque::init_zeroed(),
+                parent_resv_obj: parent_resv_obj.map(|p| p.into()),
+                sgt_res: ManuallyDrop::new(SetOnce::new()),
+                sgt_lock <- new_mutex!(()),
+                inner <- T::new(dev, size, args),
+            }),
+            GFP_KERNEL,
+        )?;
+
+        // SAFETY: `new.as_raw()` is guaranteed to be valid by the initialization above.
+        unsafe { (*new.as_raw()).funcs = &Self::VTABLE };
+        Ok(new)
+    }
+
+    /// Allocates the object for memory that the C helpers import or create.
+    ///
+    /// If they fail afterwards, they free it with `kfree()`, which `obj` being the first field
+    /// allows, and what `inner` owns is leaked.
+    extern "C" fn create_callback(
+        dev: *mut bindings::drm_device,
+        size: usize,
+    ) -> *mut bindings::drm_gem_object {
+        // SAFETY: DRM passes a valid device of this driver.
+        let dev = unsafe { Device::from_raw(dev) };
+        let new = T::import_args()
+            .ok_or(EOPNOTSUPP)
+            .and_then(|args| Self::alloc(dev, size, None, args));
+
+        match new {
+            // SAFETY: The object is not moved, only handed over.
+            Ok(new) => unsafe { (*KBox::into_raw(Pin::into_inner_unchecked(new))).as_raw() },
+            Err(err) => err.to_ptr(),
+        }
+    }
+
     /// Create a new shmem-backed DRM object of the given size.
     ///
     /// Additional config options can be specified using `config`.
@@ -302,19 +361,7 @@ impl<T: DriverObject> Object<T> {
         config: ObjectConfig<'_, T>,
         args: T::Args,
     ) -> Result<ARef<Self>> {
-        let new: Pin<KBox<Self>> = KBox::try_pin_init(
-            try_pin_init!(Self {
-                obj <- Opaque::init_zeroed(),
-                parent_resv_obj: config.parent_resv_obj.map(|p| p.into()),
-                sgt_res: ManuallyDrop::new(SetOnce::new()),
-                sgt_lock <- new_mutex!(()),
-                inner <- T::new(dev, size, args),
-            }),
-            GFP_KERNEL,
-        )?;
-
-        // SAFETY: `obj.as_raw()` is guaranteed to be valid by the initialization above.
-        unsafe { (*new.as_raw()).funcs = &Self::VTABLE };
+        let new = Self::alloc(dev, size, config.parent_resv_obj, args)?;
 
         // SAFETY: The arguments are all valid via the type invariants.
         to_result(unsafe { bindings::drm_gem_shmem_init(dev.as_raw(), new.as_raw_shmem(), size) })?;
@@ -386,7 +433,7 @@ impl<T: DriverObject> driver::AllocImpl for Object<T> {
     type Driver = T::Driver;
 
     const ALLOC_OPS: driver::AllocOps = driver::AllocOps {
-        gem_create_object: None,
+        gem_create_object: Some(Self::create_callback),
         prime_handle_to_fd: None,
         prime_fd_to_handle: None,
         gem_prime_import: None,

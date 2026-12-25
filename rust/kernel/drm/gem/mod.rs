@@ -98,6 +98,15 @@ pub trait DriverObject: Sync + Send + Sized + 'static {
         args: Self::Args,
     ) -> impl PinInit<Self, Error>;
 
+    /// The arguments of [`DriverObject::new`] for a shmem object that is made from an imported
+    /// dma-buf, or as a dumb buffer. Without them there can be no such objects.
+    fn import_args() -> Option<Self::Args> {
+        None
+    }
+
+    /// Called once nothing refers to the object any more, while its memory is still there.
+    fn release(&self) {}
+
     /// Open a new handle to an existing object, associated with a File.
     fn open(_obj: &DriverAllocImpl<Self>, _file: &DriverFile<Self>) -> Result {
         Ok(())
@@ -291,6 +300,9 @@ impl<T: DriverObject, Ctx: DeviceContext> Object<T, Ctx> {
 
         // SAFETY: All of our objects are of type `Object<T>`.
         let this = unsafe { crate::container_of!(ptr, Self, obj) };
+
+        // SAFETY: `this` is a valid object until it is dropped below.
+        unsafe { &(*this).data }.release();
 
         // SAFETY: The C code only ever calls this callback with a valid pointer to a `struct
         // drm_gem_object`.
