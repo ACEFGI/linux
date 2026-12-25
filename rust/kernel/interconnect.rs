@@ -57,6 +57,17 @@ impl<'a> Path<'a> {
         to_result(unsafe { bindings::icc_set_bw(self.path.as_ptr(), avg, peak) })?;
         Ok(Vote(self.path, PhantomData))
     }
+
+    /// Requests bandwidth as [`Self::vote`] does, until [`Self::release`].
+    pub fn hold(&mut self, avg: u32, peak: u32) -> Result {
+        core::mem::forget(self.vote(avg, peak)?);
+        Ok(())
+    }
+
+    /// Gives up the bandwidth that [`Self::hold`] requested.
+    pub fn release(&mut self) {
+        drop(Vote(self.path, PhantomData));
+    }
 }
 
 impl Drop for Path<'_> {

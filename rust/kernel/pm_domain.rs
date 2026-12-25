@@ -61,6 +61,17 @@ impl<'a> PmDomain<'a> {
         to_result(unsafe { bindings::dev_pm_genpd_set_performance_state(dev, state) })?;
         Ok(vote)
     }
+
+    /// Powers the domain on as [`Self::power_on`] does, until [`Self::release`].
+    pub fn hold(&mut self, state: u32) -> Result {
+        core::mem::forget(self.power_on(state)?);
+        Ok(())
+    }
+
+    /// Gives up what [`Self::hold`] holds. To be called once for each success of that.
+    pub fn release(&mut self) {
+        drop(Vote(self.dev, PhantomData));
+    }
 }
 
 impl Drop for PmDomain<'_> {
@@ -72,6 +83,9 @@ impl Drop for PmDomain<'_> {
 
 // SAFETY: The PM core does its own locking, and an attached domain is not tied to a thread.
 unsafe impl Send for PmDomain<'_> {}
+
+// SAFETY: A shared reference to this gives access to nothing.
+unsafe impl Sync for PmDomain<'_> {}
 
 /// A [`PmDomain`] that is powered on, given up on drop.
 pub struct Vote<'a>(NonNull<bindings::device>, PhantomData<&'a mut ()>);
