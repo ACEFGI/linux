@@ -126,6 +126,12 @@ impl<'a, T: Send + Sync + FenceContextOps> FenceContext<T> {
         })
     }
 
+    /// The number of this context, which every fence of it has.
+    #[inline]
+    pub fn number(&self) -> u64 {
+        self.nr
+    }
+
     fn next_seqno(&self) -> u64 {
         self.seqno.fetch_add(1, Relaxed)
     }
